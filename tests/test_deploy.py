@@ -818,3 +818,113 @@ def test_generated_and_reduced_files_are_never_linked(
     merged = next(i for i in deploy.load_record(library.dirs.deployed_file)["files"]
                   if i["path"].endswith("chargenmorphcfg.xml"))  # fmt: skip
     assert "link" not in merged
+
+
+# -- game-folder mods: bin_ship goes to the install dir ------------------------------------
+
+
+@pytest.fixture
+def install_dir(tmp_path: Path) -> Path:
+    path = tmp_path / "Dragon Age Ultimate Edition"
+    (path / "bin_ship").mkdir(parents=True)
+    (path / "bin_ship/DAOrigins.exe").write_text("game")
+    return path
+
+
+def _daolib_and_plugin(tmp_path: Path, library: Library) -> None:
+    library.import_archive(
+        make_zip(
+            tmp_path / "DAOLib.zip",
+            {"bin_ship/dinput8.dll": "loader", "bin_ship/daolib/addresses/a.bin": "addr"},
+        )
+    )
+    library.import_archive(
+        make_zip(tmp_path / "Quest Tracker.zip", {"questtracker/questtracker.dll": "qt"})
+    )
+    library.import_archive(make_zip(tmp_path / "tex.zip", {"t.erf": "t"}))
+
+
+def test_apply_writes_game_folder_files_to_the_install_dir(
+    tmp_path: Path, library: Library, user_dir: Path, install_dir: Path
+) -> None:
+    _daolib_and_plugin(tmp_path, library)
+    assert [mod.kind for mod in library.mods.values()] == ["daolib", "plugin", "override"]
+    deployed = library.dirs.deployed_file
+    plan = deploy.build_plan(library)
+    result = deploy.apply(plan, user_dir, deployed, install_dir=install_dir)
+    assert result.written == 4
+    assert tree(install_dir) == [
+        "bin_ship/DAOrigins.exe",
+        "bin_ship/daolib/addresses/a.bin",
+        "bin_ship/daolib/plugins/questtracker/questtracker.dll",
+        "bin_ship/dinput8.dll",
+    ]
+    assert tree(user_dir) == [f"{OVERRIDE}/tex/t.erf"]
+    record = json.loads(deployed.read_text())
+    assert record["install_dir"] == str(install_dir)
+    assert "bin_ship/daolib" in record["dirs"] and "bin_ship" not in record["dirs"]
+
+    # unchanged on the next apply; a disabled plugin is removed, with its folders
+    assert deploy.apply(plan, user_dir, deployed, install_dir=install_dir).unchanged == 4
+    library.profile.entry("quest-tracker").enabled = False
+    deploy.apply(deploy.build_plan(library), user_dir, deployed, install_dir=install_dir)
+    assert not (install_dir / "bin_ship/daolib/plugins").exists()
+
+    assert deploy.unapply(deployed).removed == 3
+    assert tree(install_dir) == ["bin_ship/DAOrigins.exe"]
+    assert [p.name for p in install_dir.rglob("*")] == ["bin_ship", "DAOrigins.exe"]
+
+
+def test_apply_never_overwrites_game_files(
+    tmp_path: Path, library: Library, user_dir: Path, install_dir: Path
+) -> None:
+    (install_dir / "bin_ship/dinput8.dll").write_text("installed by hand")
+    _daolib_and_plugin(tmp_path, library)
+    plan = deploy.build_plan(library)
+    result = deploy.apply(plan, user_dir, library.dirs.deployed_file, install_dir=install_dir)
+    assert result.skipped == ["bin_ship/dinput8.dll"]
+    assert (install_dir / "bin_ship/dinput8.dll").read_text() == "installed by hand"
+    deploy.unapply(library.dirs.deployed_file)
+    assert (install_dir / "bin_ship/dinput8.dll").read_text() == "installed by hand"
+
+
+def test_apply_needs_the_install_dir_for_game_folder_files(
+    tmp_path: Path, library: Library, user_dir: Path
+) -> None:
+    _daolib_and_plugin(tmp_path, library)
+    with pytest.raises(deploy.DeployError, match="install dir"):
+        deploy.apply(deploy.build_plan(library), user_dir, library.dirs.deployed_file)
+    assert not library.dirs.deployed_file.exists() and tree(user_dir) == []
+
+
+def test_rollback_removes_game_folder_files(
+    tmp_path: Path,
+    library: Library,
+    user_dir: Path,
+    install_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _daolib_and_plugin(tmp_path, library)
+    real_place = deploy._place
+
+    def place(planned: deploy.PlannedFile, dest: Path) -> tuple[str, str | None]:
+        if planned.target.endswith("t.erf"):
+            raise OSError("disk full")
+        return real_place(planned, dest)
+
+    monkeypatch.setattr(deploy, "_place", place)
+    plan = deploy.build_plan(library)
+    with pytest.raises(deploy.DeployError, match="rolled back"):
+        deploy.apply(plan, user_dir, library.dirs.deployed_file, install_dir=install_dir)
+    assert tree(install_dir) == ["bin_ship/DAOrigins.exe"]
+    assert list(install_dir.rglob("daolib")) == []
+
+
+def test_mixed_game_folder_mod_installs_nothing(
+    tmp_path: Path, library: Library, user_dir: Path
+) -> None:
+    files = {"GameFiles/bin_ship/x.dll": "x", "DocumentsFiles/packages/core/override/a.gda": "a"}
+    library.import_archive(make_zip(tmp_path / "Mixed.zip", files))
+    plan = deploy.build_plan(library)
+    assert plan.files == []
+    assert any("not supported yet" in warning for warning in plan.warnings)

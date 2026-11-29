@@ -5,8 +5,12 @@ import pytest
 from dao_modman.core.ignore import IgnoreRules
 from dao_modman.core.models import Mod, PathOp
 from dao_modman.core.pathops import (
+    MIXED_PROBLEM,
+    UNKNOWN_PROBLEM,
     PathOpError,
     default_mapping,
+    game_layout,
+    in_game_dir,
     kind,
     matches,
     resolve,
@@ -158,3 +162,127 @@ def test_resolve_uses_mod_ops() -> None:
         "packages/core/override/m/a.erf": "a.erf",
         "packages/core/override/m/readme.txt": "readme.txt",
     }
+
+
+# -- game-folder mods: layouts taken from real DAOLib plugins and other bin_ship mods -------
+
+DAOLIB = [
+    "README.txt",
+    "bin_ship/daolib/addresses/daoaddresses-4eb19d53-009ec0a2-004e3024-00400000.bin",
+    "bin_ship/daolib/addresses/daoaddresses-code.index",
+    "bin_ship/dinput8.dll",
+    "bin_ship/dinput8.pdb",
+]
+
+
+def _targets(files: list[str]) -> dict[str, str]:
+    return default_mapping(Mod(id="m", name="M"), files, IgnoreRules().matches)
+
+
+def test_daolib_itself_goes_to_bin_ship() -> None:
+    assert _targets(DAOLIB) == {rel: rel for rel in DAOLIB[1:]}
+    assert kind(DAOLIB, IgnoreRules().matches) == "daolib"
+
+
+def test_plugin_with_bin_ship_folder_and_extras_at_the_top() -> None:
+    files = [  # Full Detail LOD's DAOLib plugin
+        "LICENSE.txt",
+        "README.txt",
+        "bin_ship/daolib/plugins/FullDetailLOD/FullDetailLOD.dll",
+        "bin_ship/daolib/plugins/FullDetailLOD/FullDetailLOD.ini",
+        "source/FullDetailLOD.cpp",
+    ]
+    assert list(_targets(files)) == files[2:4]
+    assert kind(files, IgnoreRules().matches) == "plugin"
+
+
+def test_plugin_with_override_folder_is_not_mixed() -> None:
+    files = [  # DAO Turn Based: its override/ belongs to the plugin
+        "bin_ship/daolib/plugins/turnbased/turnbased.dll",
+        "bin_ship/daolib/plugins/turnbased/override/tb_gld.mmh",
+        "bin_ship/daolib/plugins/turnbased/override/vfx_base_turnbased.gda",
+    ]
+    assert list(_targets(files)) == files
+    assert kind(files) == "plugin"
+
+
+def test_bin_ship_below_a_wrapper_folder() -> None:
+    top = "DAO_PS5_Controller_and_HUD_Scale_v1.0.0"
+    files = [
+        f"{top}/README.txt",
+        f"{top}/bin_ship/daolib/plugins/daogp_hudscale/daogp_hudscale.dll",
+        f"{top}/bin_ship/xinput1_3.dll",
+    ]
+    assert _targets(files) == {
+        "bin_ship/daolib/plugins/daogp_hudscale/daogp_hudscale.dll": files[1],
+        "bin_ship/xinput1_3.dll": files[2],
+    }
+
+
+def test_bare_plugin_folders_go_to_the_plugins_folder() -> None:
+    files = [  # Party Size Expansion: two plugins, one with data in a subfolder
+        "partyhud/partyhud.dll",
+        "pickerslots/pickerslots.dll",
+        "pickerslots/stagefix2/teagan_chantry.stg",
+    ]
+    assert _targets(files) == {
+        "bin_ship/daolib/plugins/partyhud/partyhud.dll": files[0],
+        "bin_ship/daolib/plugins/pickerslots/pickerslots.dll": files[1],
+        "bin_ship/daolib/plugins/pickerslots/stagefix2/teagan_chantry.stg": files[2],
+    }
+    assert kind(files) == "plugin"
+
+
+def test_plugin_folder_below_a_wrapper_or_plugins_folder() -> None:
+    quicksaves = [  # extras beside the plugin folder stay out
+        "DAOQuicksaves/LICENSE",
+        "DAOQuicksaves/README.md",
+        "DAOQuicksaves/daoquicksaves/daoquicksaves.dll",
+    ]
+    assert list(_targets(quicksaves)) == ["bin_ship/daolib/plugins/daoquicksaves/daoquicksaves.dll"]
+    assert list(_targets(["plugins/debuglog/debuglog.dll"])) == [
+        "bin_ship/daolib/plugins/debuglog/debuglog.dll"
+    ]
+
+
+def test_asi_mod_goes_to_bin_ship() -> None:
+    files = ["DAFix.asi", "DAFix.ini", "dinput8.dll"]
+    assert list(_targets(files)) == [f"bin_ship/{rel}" for rel in files]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        # DA2 Combat: a plugin, and override files for the user dir
+        ["combatpace/combatpace.dll", "DA2Combat/bow.anb", "DA2Combat/anim_da2combat.gda"],
+        # Improves with level up: plugins and a dazip (unpacked on import)
+        [
+            "plugins/itemmaterial/itemmaterial.dll",
+            "dao_itms_evlv.dazip/Manifest.xml",
+            "dao_itms_evlv.dazip/Contents/addins/x/a.erf",
+        ],
+        # Extended Variations: one folder for the game, one for the user dir
+        [
+            "GameFiles/bin_ship/daolib/plugins/ev/ev.dll",
+            "DocumentsFiles/packages/core/override/Extended_Variations/var_item.gda",
+        ],
+        # DAOCoop: the layout of the install dir, packages/ included
+        ["bin_ship/dinput8.dll", "DAOCoop/dxvk/d3d9.dll", "packages/core/override/c/x.gfx"],
+    ],
+)
+def test_mixed_game_folder_mods_install_nothing(files: list[str]) -> None:
+    assert game_layout(files).problem == MIXED_PROBLEM
+    assert _targets(files) == {}
+    assert kind(files) == "mixed"
+
+
+def test_dlls_in_an_unknown_layout_install_nothing() -> None:
+    files = ["Auto Run 1.0.1/Copy into bin_ship/version.dll", "Auto Run 1.0.1/README.txt"]
+    assert game_layout(files, IgnoreRules().matches).problem == UNKNOWN_PROBLEM
+    assert _targets(files) == {}
+
+
+def test_in_game_dir() -> None:
+    assert in_game_dir("bin_ship/dinput8.dll")
+    assert in_game_dir("Bin_Ship/daolib/plugins/x/x.dll")
+    assert not in_game_dir("packages/core/override/m/bin_ship.txt")

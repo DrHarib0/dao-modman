@@ -23,6 +23,7 @@ from ..core import (
     addins,
     adopt,
     console,
+    daolib,
     deploy,
     ipc,
     itemlists,
@@ -54,6 +55,7 @@ from ..core.nexus import (
     NexusClient,
     NexusError,
     NxmLink,
+    default_files,
     download_page,
     newest_file_id,
     parse_nxm,
@@ -173,7 +175,7 @@ KEYS = [
         "t",
         "tools",
         "Tools",
-        "Tools: LAA patch, texture size, all conflicts, console, creator report",
+        "Tools: LAA patch, texture size, conflicts, DAOLib, console, creator report",
         "Game",
     ),
 ]
@@ -898,21 +900,7 @@ class ModManApp(App[None]):
             return
 
         premium = bool(self.account and self.account.get("is_premium"))
-
-        def go(mod_id: int, file_ids: list[int], link: NxmLink | None) -> None:
-            if link is not None or premium:
-                for file_id in file_ids:
-                    self.install(mod_id, file_id, link)
-                return
-            # free account: the website hands out the links, the nxm handler brings them back
-            for file_id in file_ids:
-                if self.library.find_nexus(mod_id, file_id):
-                    self._again.add((mod_id, file_id))  # asked already: not again on arrival
-                self.open_url(download_page(mod_id, file_id))
-            self.notify(
-                f'Opened {len(file_ids)} download page(s): click "Slow download" on each',
-                markup=False,
-            )
+        go = self.get_files
 
         def done(choice: tuple[int, list[int], NxmLink | None] | None) -> None:
             if not choice:
@@ -934,6 +922,22 @@ class ModManApp(App[None]):
             (mod.nexus.mod_id, mod.nexus.file_id) for mod in self.library.mods.values() if mod.nexus
         }
         self.push_screen(NexusAddScreen(self.nexus, premium, installed), done)
+
+    def get_files(self, mod_id: int, file_ids: list[int], link: NxmLink | None = None) -> None:
+        """Install Nexus files: downloaded right away with premium or a link, else through
+        the download pages, whose "Slow download" hands the links to the nxm handler."""
+        if link is not None or (self.account and self.account.get("is_premium")):
+            for file_id in file_ids:
+                self.install(mod_id, file_id, link)
+            return
+        for file_id in file_ids:
+            if self.library.find_nexus(mod_id, file_id):
+                self._again.add((mod_id, file_id))  # asked already: not again on arrival
+            self.open_url(download_page(mod_id, file_id))
+        self.notify(
+            f'Opened {len(file_ids)} download page(s): click "Slow download" on each',
+            markup=False,
+        )
 
     def receive_link(self, url: str) -> str | None:
         """Start downloading an nxm:// link. Returns an error message if it is unusable."""
@@ -984,6 +988,8 @@ class ModManApp(App[None]):
         self.updates.discard(mod.id)
         self.refresh_table(select=mod.id)
         self.notify(f"{'Updated' if updated else 'Installed'} {mod.name}", markup=False)
+        if daolib.is_daolib(mod) and not updated:
+            self.show_wine_advice()
         self.load_endorsements()  # the new mod's; a sibling's status costs no request
 
     @work(exclusive=True, group="updates")
@@ -1061,8 +1067,11 @@ class ModManApp(App[None]):
             self.error(exc)
             return
         changes = deploy.compare(plan, self._record(), self.foreign)
+        where = str(user_dir)
+        if any(pathops.in_game_dir(planned.target) for planned in plan.files):
+            where += f"\nand {self.config.game_install_dir or '(game install folder not found)'}"
         lines = [
-            f"Apply to\n{user_dir} ?\n\n{changes.write} file(s) to write, {changes.remove} to"
+            f"Apply to\n{where} ?\n\n{changes.write} file(s) to write, {changes.remove} to"
             f" remove, {changes.unchanged} unchanged"
         ]
         lines += [f"\nwarning: {warning}" for warning in plan.warnings]
@@ -1129,7 +1138,8 @@ class ModManApp(App[None]):
         ) -> tuple[deploy.ApplyResult, str | None, textures.Summary]:
             note = itemlists.fill(plan, install_dir, user_dir, deployed_file, progress)
             reduced = textures.limit(plan, self.config.max_texture_size, progress)
-            return deploy.apply(plan, user_dir, deployed_file, progress), note, reduced
+            result = deploy.apply(plan, user_dir, deployed_file, progress, install_dir=install_dir)
+            return result, note, reduced
 
         try:
             result, note, reduced = await self.run_with_progress("Applying mods", apply)
@@ -1152,16 +1162,24 @@ class ModManApp(App[None]):
         if result.skipped:
             names = ", ".join(path.rpartition("/")[2] for path in result.skipped[:4])
             more = ", …" if len(result.skipped) > 4 else ""
-            message += (
-                f", left {len(result.skipped)} existing file(s) untouched: {names}{more}"
-                " (t → Adopt takes them over)"
-            )
+            message += f", left {len(result.skipped)} existing file(s) untouched: {names}{more}"
+            if not all(pathops.in_game_dir(path) for path in result.skipped):
+                message += " (t → Adopt takes them over)"
         self.notify(message, markup=False)
         for text in (note, reduced.note()):
             if text:
                 self.notify(text, markup=False)
         if warning := reduced.warning():
             self.notify(warning, severity="warning", timeout=10, markup=False)
+        if advice := self.wine_advice([planned.target for planned in plan.files]):
+            names = ", ".join(f"{name}.dll" for name in advice.missing)
+            self.notify(
+                f"Proton ignores the mods' {names} without WINEDLLOVERRIDES in the launch"
+                " options: t → Check the Proton launch options",
+                severity="warning",
+                timeout=15,
+                markup=False,
+            )
         if result.library_changed:
             await self.offer_restore(result.library_changed, reapply=True)
 
@@ -1209,8 +1227,11 @@ class ModManApp(App[None]):
         if not (reapply and user_dir and await self.push_screen_wait(ConfirmScreen(question))):
             self.notify(message)
             return
+        install_dir = self.config.game_install_dir
         for rel in reset:
-            path = user_dir / rel
+            if pathops.in_game_dir(rel) and not install_dir:
+                continue
+            path = (install_dir if pathops.in_game_dir(rel) else user_dir) / rel
             if path.is_file() and not path.is_symlink():
                 path.unlink()
         self.notify(message)
@@ -1343,6 +1364,11 @@ class ModManApp(App[None]):
         tools.append(("texture_size", f"Limit the size of textures - currently {current}"))
         tools.append(("conflicts", "Show all conflicts"))
         tools.append(("adopt", "Adopt files not managed by dao-modman"))
+        if (mod := self.library.daolib) is None:
+            tools.append(("daolib_install", "Install DAOLib, the loader of native plugins"))
+        if not daolib.WINDOWS:
+            what = f"DAOLib {mod.version}".rstrip() if mod else "native DLL mods"
+            tools.append(("daolib_check", f"Check the Proton launch options for {what}"))
         try:
             console_on = bool(install_dir) and console.is_enabled(install_dir)
         except console.ConsoleError:
@@ -1369,10 +1395,60 @@ class ModManApp(App[None]):
                 self.start_adopt()
             elif tool == "laa_patch":
                 self.patch_laa()
+            elif tool == "daolib_install":
+                self.install_daolib()
+            elif tool == "daolib_check":
+                self.show_wine_advice(always=True)
             elif tool:
                 self.run_tool(tool)
 
         self.push_screen(ChoiceScreen("Tools", tools), done)
+
+    @work(exclusive=True, group="daolib")
+    async def install_daolib(self) -> None:
+        """Install DAOLib's main file from Nexus, like any mod."""
+        if not self.nexus:
+            self.open_url(daolib.MOD_URL)
+            self.notify(
+                f'No Nexus API token ({token_hint()}): use "Mod Manager Download" on the'
+                " page that opened",
+                markup=False,
+            )
+            return
+        try:
+            listing = await self.nexus.files(daolib.MOD_ID)
+        except NexusError as exc:
+            self.error(exc)
+            return
+        file_ids = default_files(listing.get("files", []))
+        if not file_ids:
+            self.open_url(f"{daolib.MOD_URL}?tab=files")
+            self.notify("DAOLib's main file is not clear: choose it on the page that opened")
+            return
+        self.get_files(daolib.MOD_ID, file_ids)
+
+    def wine_advice(self, targets: list[str] | None = None) -> daolib.WineAdvice | None:
+        """What Proton or Wine lacks for the native DLLs of the enabled mods (or `targets`)."""
+        if targets is None:
+            targets = [
+                target
+                for entry, mod in self.library.ordered()
+                if entry.enabled
+                for target in self.library.targets(mod)
+            ]
+        needed = daolib.needed_overrides(targets)
+        return daolib.wine_advice(needed, self.config.game_app_id, self.config.launch_command)
+
+    def show_wine_advice(self, *, always: bool = False) -> None:
+        """Explain the launch option the enabled native DLLs need; copy it to the clipboard."""
+        advice = self.wine_advice()
+        if advice is None:
+            if always:
+                self.notify("The launch options are set up for the native DLLs of your mods")
+            return
+        self.copy_to_clipboard(advice.suggestion)
+        text = "\n".join([*advice.lines(), "", "The line is in the clipboard."])
+        self.push_screen(TextScreen("Native DLLs under Proton", text))
 
     @work(exclusive=True, group="updates")
     async def check_for_update(self, manual: bool = False) -> None:

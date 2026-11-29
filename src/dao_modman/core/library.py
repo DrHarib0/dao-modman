@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import archive as archives
-from . import dazip, metadata, overridepkg, pathops
+from . import daolib, dazip, metadata, overridepkg, pathops
 from .dazip import AddIn
 from .ignore import DEFAULT_PATTERNS, IgnoreRules
 from .models import (
@@ -151,6 +151,16 @@ class Library:
             self._listings[mod_id] = archives.list_files(self.files_dir(mod_id))
         return self._listings[mod_id]
 
+    @property
+    def daolib(self) -> Mod | None:
+        """DAOLib, the loader of native plugins, if it is in the library."""
+        return next((mod for mod in self.mods.values() if daolib.is_daolib(mod)), None)
+
+    def daolib_enabled(self) -> bool:
+        mod = self.daolib
+        entry = self.profile.entry(mod.id) if mod else None
+        return bool(entry and entry.enabled)
+
     def ordered(self) -> list[tuple[ProfileEntry, Mod]]:
         return [(entry, self.mods[entry.id]) for entry in self.profile.mods]
 
@@ -186,6 +196,11 @@ class Library:
         the place they would go: for showing them, never for deploying.
         """
         files = self.list_files(mod.id)
+        layout = pathops.game_layout(files, self.ignore.matches)
+        if layout.problem:
+            if problems is not None:
+                problems.append(f"{mod.id}: {layout.problem}")
+            return {}
         mapping = pathops.default_mapping(mod, files, None if ignored else self.ignore.matches)
         for package in self.options(mod, problems):
             mapping, warnings = overridepkg.apply_options(

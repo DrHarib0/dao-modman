@@ -260,7 +260,7 @@ async def test_tools_menu_laa_patch_and_restore(
     app.open_url = lambda url, **_: opened.append(url)
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.press("t")
-        assert app.screen.query_one(OptionList).option_count == 8
+        entries = app.screen.query_one(OptionList).option_count
         await pilot.press("enter")  # first entry: apply the patch
         await pilot.pause()
         assert opened == [laa.GUIDE_URL]
@@ -276,7 +276,7 @@ async def test_tools_menu_laa_patch_and_restore(
         assert laa.is_laa(exe)
 
         await pilot.press("t")
-        assert app.screen.query_one(OptionList).option_count == 7  # the patch entry is gone
+        assert app.screen.query_one(OptionList).option_count == entries - 1  # no patch entry
         await pilot.press("enter")
         await pilot.pause()
         assert not laa.is_laa(exe)
@@ -976,10 +976,10 @@ async def test_apply_runs_behind_a_progress_dialog(
     Library(dirs).import_archive(make_zip(tmp_path / "one.zip", {"a.erf": "1", "b.erf": "2"}))
     release, real_apply = threading.Event(), deploy.apply
 
-    def slow_apply(plan, user_dir, deployed_file, progress):
+    def slow_apply(plan, user_dir, deployed_file, progress, install_dir=None):
         progress("Writing files", 1, 2)
         release.wait(5)  # hold the operation so the test can look at the dialog
-        return real_apply(plan, user_dir, deployed_file, progress)
+        return real_apply(plan, user_dir, deployed_file, progress, install_dir=install_dir)
 
     monkeypatch.setattr(deploy, "apply", slow_apply)
     app = make_app(tmp_path, dirs, user_dir)
@@ -1983,3 +1983,35 @@ async def test_endorsements_are_stored_and_checked_once(
         await app.workers.wait_for_complete()
         assert sorted(asked[1:]) == [7, 8] and hearts(app) == ["", "", "", ""]
         assert stored() == {"Liked": False, "Liked too": False, "Known": False}
+
+
+async def test_tools_menu_installs_daolib_and_explains_the_launch_option(
+    tmp_path: Path, dirs: Dirs, user_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dao_modman.core import daolib
+    from dao_modman.tui.screens import TextScreen
+
+    monkeypatch.setattr(daolib, "WINDOWS", False)
+    monkeypatch.setattr(
+        daolib, "launch_options", lambda app_id, roots=None: ["prime-run %command%"]
+    )
+    found = {"game_user_dir": user_dir, "game_install_dir": tmp_path, "game_app_id": "47810"}
+    app = ModManApp(Config(dirs=dirs, **found))
+    opened: list[str] = []
+    app.open_url = lambda url, **_: opened.append(url)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("t")
+        choose_tool(app, "daolib_install")
+        await pilot.press("enter")
+        await until(pilot, lambda: opened)
+        assert opened == [daolib.MOD_URL]  # no API token: the page, for a manual download
+
+        files = {"bin_ship/dinput8.dll": "loader", "bin_ship/daolib/addresses/a.bin": "a"}
+        app.library.import_archive(make_zip(tmp_path / "DAOLib.zip", files))
+        await pilot.press("t")
+        assert "daolib_install" not in [key for key, _label in app.screen.choices]
+        choose_tool(app, "daolib_check")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, TextScreen)
+        assert app.clipboard == 'WINEDLLOVERRIDES="dinput8=n,b" prime-run %command%'

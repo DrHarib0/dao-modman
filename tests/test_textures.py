@@ -132,3 +132,10 @@ def test_limit_and_apply(tmp_path: Path, dirs: Dirs, library: Library, user_dir:
     assert fields((out / "wide_d.DDS").read_bytes())[:2] == (1024, 64)
     deploy.unapply(dirs.deployed_file)
     assert not out.exists()
+
+
+def test_game_folder_textures_are_left_alone(tmp_path: Path, library: Library) -> None:
+    files = {"bin_ship/daolib/plugins/x/night/room.dds": make_dds(1024, 1024)}
+    library.import_archive(make_zip(tmp_path / "Shaders.zip", files))
+    plan = deploy.build_plan(library)
+    assert textures.limit(plan, 256).reduced == 0

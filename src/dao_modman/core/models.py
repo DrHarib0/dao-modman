@@ -9,6 +9,8 @@ KIND_DAZIP = "dazip"
 KIND_OVERRIDE = "override"
 KIND_PACKAGE = "package"  # override package(s) in DAO-Modmanager's .override format
 KIND_MIXED = "mixed"  # more than one of: dazips, override packages, loose override files
+KIND_PLUGIN = "plugin"  # files for the game folder (bin_ship): DAOLib plugins, ASI mods
+KIND_DAOLIB = "daolib"  # DAOLib itself, the loader of native plugins
 
 OP_EXCLUDE = "exclude"  # do not install
 OP_INCLUDE = "include"  # install, although an ignore pattern would leave it out

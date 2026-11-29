@@ -1,4 +1,8 @@
-"""Deployment: plan (ops, priority, conflicts, merges), apply to the game user dir, unapply."""
+"""Deployment: plan (ops, priority, conflicts, merges), apply to the game, unapply.
+
+Files go to the game user dir, except targets below `bin_ship/`, which go to the game's
+install dir (see `pathops.in_game_dir`). The record keeps paths in the same form.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
-from . import addins, chargen
+from . import addins, chargen, daolib, pathops
 from .archive import sha256_file
 from .dazip import AddIn
 from .library import Library
@@ -203,6 +207,7 @@ def build_plan(
     chargens: dict[str, list[PlannedFile]] = {}
     enabled = [(entry, mod) for entry, mod in library.ordered() if entry.enabled]
     with_addins: set[str] = set()
+    plugins: list[str] = []  # mods that need DAOLib
     for index, (_entry, mod) in enumerate(enabled):
         if progress:
             progress("Building the plan", index + 1, len(enabled))
@@ -219,10 +224,15 @@ def build_plan(
             else:
                 key = (scope[0].casefold(), scope[1].casefold())
             candidates.setdefault(key, []).append(planned)
+        if daolib.needs_daolib(targets):
+            plugins.append(mod.name)
         mod_addins = library.addins(mod, targets)
         plan.addins += mod_addins
         if mod_addins:
             with_addins.add(mod.id)
+    if plugins and not any(daolib.is_daolib(mod) for _entry, mod in enabled):
+        state = "not enabled" if library.daolib else "not installed (t → Install DAOLib)"
+        plan.warnings += [f"{name} is a DAOLib plugin, but DAOLib is {state}" for name in plugins]
     for rel, path in foreign or []:
         planned = PlannedFile(normalize_rel(rel), path, UNMANAGED)
         scope = _override_scope(planned.target)
@@ -401,8 +411,8 @@ class _Resolver:
     that `Packages/a` and `packages/b` end up in one folder even before either exists.
     """
 
-    def __init__(self, user_dir: Path) -> None:
-        self.user_dir = user_dir
+    def __init__(self, root: Path) -> None:
+        self.root = root
         self._children: dict[Path, dict[str, Path]] = {}
 
     def _listing(self, directory: Path) -> dict[str, Path]:
@@ -412,23 +422,42 @@ class _Resolver:
         return self._children[directory]
 
     def resolve(self, target: str) -> Path:
-        current = self.user_dir
+        current = self.root
         for part in target.split("/"):
             current = self._listing(current).setdefault(part.casefold(), current / part)
         return current
 
 
-def _missing_dirs(user_dir: Path, paths: list[Path]) -> list[str]:
-    """Folders that have to be created for `paths`, parents first."""
-    missing: dict[Path, None] = {}
+def _locate(record: dict, rel: str) -> Path | None:
+    """The real path of a recorded target: below the user dir, or the install dir for
+    `bin_ship/` targets (None if the record has no install dir)."""
+    if pathops.in_game_dir(rel):
+        install_dir = record.get("install_dir")
+        return Path(install_dir) / normalize_rel(rel) if install_dir else None
+    return Path(record["user_dir"]) / normalize_rel(rel)
+
+
+def _remove_dirs(record: dict, dirs: list[str]) -> list[str]:
+    """Remove the recorded folders that are empty, innermost first; returns those left."""
+    paths = {rel: path for rel in dirs if (path := _locate(record, rel)) is not None}
+    for rel in sorted(paths, key=lambda d: d.count("/"), reverse=True):
+        with contextlib.suppress(OSError):  # not empty, or already gone
+            paths[rel].rmdir()
+    return [rel for rel, path in paths.items() if path.is_dir()]
+
+
+def _missing_dirs(roots: list[Path], paths: list[Path]) -> list[str]:
+    """Folders that have to be created for `paths`, parents first, relative to their root."""
+    missing: dict[Path, Path] = {}
     for path in paths:
+        root = next(root for root in roots if path.is_relative_to(root))
         chain = []
         current = path.parent
-        while current != user_dir and not current.exists() and current not in missing:
+        while current != root and not current.exists() and current not in missing:
             chain.append(current)
             current = current.parent
-        missing.update(dict.fromkeys(reversed(chain)))
-    return [path.relative_to(user_dir).as_posix() for path in missing]
+        missing.update(dict.fromkeys(reversed(chain), root))
+    return [path.relative_to(root).as_posix() for path, root in missing.items()]
 
 
 def _on_disk(item: dict, path: Path) -> str:
@@ -459,15 +488,15 @@ def _undo(record: dict) -> None:
     """
     user_dir = Path(record["user_dir"])
     for item in record.get("files", []):
-        path = user_dir / normalize_rel(item["path"])
+        path = _locate(record, item["path"])
+        if path is None:
+            continue
         if item.get("new"):
             if path.is_file() or path.is_symlink():
                 path.unlink()
         elif _on_disk(item, path) == "same":
             path.unlink()
-    for rel in sorted(record.get("dirs", []), key=lambda d: d.count("/"), reverse=True):
-        with contextlib.suppress(OSError):  # not empty or never created
-            (user_dir / normalize_rel(rel)).rmdir()
+    _remove_dirs(record, record.get("dirs", []))
     if uids := record.get("addins"):
         with contextlib.suppress(ET.ParseError, OSError, ValueError):
             addins.unregister(resolve_case(user_dir, addins.ADDINS_REL), uids)
@@ -516,6 +545,8 @@ def apply(
     user_dir: Path,
     deployed_file: Path,
     progress: Progress | None = None,
+    *,
+    install_dir: Path | None = None,
 ) -> ApplyResult:
     """Bring the game to `plan`, touching only what differs from the last apply.
 
@@ -524,25 +555,36 @@ def apply(
     All or nothing: the intent is written down first. If anything fails, everything of ours
     is removed and nothing is applied; if the process dies, `rollback` does the same on the
     next start. A file dao-modman did not write is never overwritten.
+
+    Targets below `bin_ship/` are written to `install_dir`, the game's install dir.
     """
     if not user_dir.is_dir():
         raise DeployError(f"game user dir not found: {user_dir}")
+    game = any(pathops.in_game_dir(planned.target) for planned in plan.files)
+    if game and (install_dir is None or not install_dir.is_dir()):
+        raise DeployError(f"game install dir not found, needed for bin_ship files: {install_dir}")
     rollback(deployed_file)
     previous = load_record(deployed_file) or {}
-    if previous and Path(previous["user_dir"]) != user_dir:
+    moved = previous.get("install_dir") and install_dir != Path(previous["install_dir"])
+    if previous and (Path(previous["user_dir"]) != user_dir or moved):
         unapply(deployed_file, progress)  # another game dir: start from nothing
         previous = {}
     old = {item["path"].casefold(): item for item in previous.get("files", [])}
 
     result = ApplyResult()
-    resolver = _Resolver(user_dir)
+    user_files = _Resolver(user_dir)
+    game_files = _Resolver(install_dir) if install_dir else None
+    roots = [user_dir, *([install_dir] if install_dir else [])]
+    rels: dict[Path, str] = {}  # real path -> target as recorded
     kept: dict[Path, dict] = {}  # ours, still wanted as it is
     removals: dict[Path, dict] = {}  # ours, to go
     writes: dict[Path, PlannedFile] = {}
     for index, planned in enumerate(plan.files):
+        game = pathops.in_game_dir(planned.target)
+        resolver = game_files if game and game_files else user_files
         dest = resolver.resolve(planned.target)
-        key = dest.relative_to(user_dir).as_posix().casefold()
-        item = old.pop(key, None)
+        rels[dest] = dest.relative_to(resolver.root).as_posix()
+        item = old.pop(rels[dest].casefold(), None)
         if dest in writes or dest in kept:
             result.skipped.append(planned.target)
         elif item is not None:
@@ -564,7 +606,10 @@ def apply(
         if progress:
             progress("Comparing with the last apply", index + 1, len(plan.files))
     for item in old.values():  # no longer wanted
-        dest = user_dir / normalize_rel(item["path"])
+        dest = _locate(previous, item["path"])
+        if dest is None:
+            continue
+        rels[dest] = item["path"]
         state = _on_disk(item, dest)
         if state == "same":
             removals[dest] = item
@@ -581,13 +626,13 @@ def apply(
         raise DeployError(f"cannot read {addins_xml}: {exc}") from exc
     ours += [uid for uid in new_addins if uid.casefold() not in {u.casefold() for u in ours}]
 
-    rel = {dest: dest.relative_to(user_dir).as_posix() for dest in [*kept, *writes]}
-    new_files = {dest: {"path": rel[dest], "mod": planned.mod_id, "new": True}
+    new_files = {dest: {"path": rels[dest], "mod": planned.mod_id, "new": True}
                  for dest, planned in writes.items()}  # fmt: skip
-    created = _missing_dirs(user_dir, [*writes, addins_xml] if new_addins else list(writes))
+    created = _missing_dirs(roots, [*writes, addins_xml] if new_addins else list(writes))
     record: dict = {
         "state": APPLYING,
         "user_dir": str(user_dir),
+        "install_dir": str(install_dir) if install_dir else None,
         "files": [*kept.values(), *removals.values(), *new_files.values()],
         "dirs": [*previous.get("dirs", []), *created],
         "addins": ours,
@@ -622,11 +667,7 @@ def apply(
             raise DeployError(f"apply failed and was rolled back: {exc}") from exc
         raise
     # folders we created that the removals emptied
-    dirs = record["dirs"]
-    for folder in sorted(dirs, key=lambda d: d.count("/"), reverse=True):
-        with contextlib.suppress(OSError):  # not empty
-            (user_dir / normalize_rel(folder)).rmdir()
-    record["dirs"] = [folder for folder in dirs if (user_dir / normalize_rel(folder)).is_dir()]
+    record["dirs"] = _remove_dirs(record, record["dirs"])
     record["files"] = [*kept.values(), *new_files.values()]
     record["state"] = APPLIED
     _save_record(deployed_file, record)
@@ -704,8 +745,8 @@ def unapply(deployed_file: Path, progress: Progress | None = None) -> UnapplyRes
     user_dir = Path(record["user_dir"])
     items = record.get("files", [])
     for index, item in enumerate(items):
-        path = user_dir / normalize_rel(item["path"])
-        if not path.is_symlink() and path.is_file():
+        path = _locate(record, item["path"])
+        if path is not None and not path.is_symlink() and path.is_file():
             if sha256_file(path) == item["sha256"]:
                 path.unlink()
                 result.removed += 1
@@ -713,9 +754,7 @@ def unapply(deployed_file: Path, progress: Progress | None = None) -> UnapplyRes
                 _note_changed(result, item, path)
         if progress:
             progress("Removing applied files", index + 1, len(items))
-    for rel in sorted(record.get("dirs", []), key=lambda d: d.count("/"), reverse=True):
-        with contextlib.suppress(OSError):  # not empty or already gone
-            (user_dir / normalize_rel(rel)).rmdir()
+    _remove_dirs(record, record.get("dirs", []))
     if uids := record.get("addins"):
         addins_xml = resolve_case(user_dir, addins.ADDINS_REL)
         result.addins = addins.unregister(addins_xml, uids)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .core import (
     console,
+    daolib,
     deploy,
     ipc,
     laa,
@@ -177,6 +178,32 @@ def cmd_conflicts() -> int:
     return 0
 
 
+def cmd_daolib() -> int:
+    config = load_config()
+    library = _library(config)
+    mod = library.daolib
+    if mod is None:
+        print(f"DAOLib: not installed ({daolib.MOD_URL}, or t → Install DAOLib in the TUI)")
+    else:
+        state = "enabled" if library.daolib_enabled() else "disabled"
+        print(f"DAOLib {mod.version or '(version unknown)'}: installed, {state}")
+    targets = [
+        target
+        for entry, other in library.ordered()
+        if entry.enabled
+        for target in library.targets(other)
+    ]
+    needed = daolib.needed_overrides(targets)
+    if daolib.WINDOWS or not needed:
+        return 0
+    advice = daolib.wine_advice(needed, config.game_app_id, config.launch_command)
+    if advice is None:
+        print(f"Proton: {', '.join(f'{name}.dll' for name in needed)} set to load native")
+        return 0
+    print("\n".join(advice.lines()))
+    return 1
+
+
 def cmd_chargen() -> int:
     config = load_config()
     result, text = report.chargen_report(config.game_install_dir, _library(config))
@@ -210,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "chargen", help="report on the merged character creator list and its broken entries"
     )
+    commands.add_parser(
+        "daolib", help="whether DAOLib is installed, and the launch option Proton needs for it"
+    )
     args = parser.parse_args(argv)
     if args.command == "nxm":
         given = [args.url is not None, args.install_handler, args.uninstall_handler]
@@ -233,6 +263,8 @@ def _run(args: argparse.Namespace) -> int:
         return cmd_chargen()
     if args.command == "conflicts":
         return cmd_conflicts()
+    if args.command == "daolib":
+        return cmd_daolib()
     if args.command == "console":
         return cmd_console(args.action)
     if args.command == "laa":

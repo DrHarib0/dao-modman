@@ -239,15 +239,16 @@ are not on it.
 ## How deployment works
 
 - Target paths are relative to the game user dir: dazip `Contents/` maps 1:1; loose files go
-  to `packages/core/override/<mod-id>/`. The ignore patterns and the mod's exclude and
+  to `packages/core/override/<mod-id>/`. Files of game-folder mods go to `bin_ship/` in the
+  install dir instead (see [DAOLib and game-folder mods](#daolib-and-game-folder-mods)). The ignore patterns and the mod's exclude and
   include operations then decide which of them are installed.
 - An archive may contain any number of `.dazip` files next to loose files. Each dazip is
   unpacked on import and installed as described by its `Contents/` folder; the rest is treated
   as loose override files. An AddIn is registered as long as at least one file of its dazip is
   still deployed, so removing a module's paths also drops its AddIn.
 - The `Kind` column says what a mod consists of: `dazip`, `package` (override package, see
-  below), `override` (loose files only) or `mixed` (more than one of these; ignored files do
-  not count).
+  below), `override` (loose files only), `plugin` (files for `bin_ship`), `daolib` (DAOLib
+  itself) or `mixed` (more than one of these; ignored files do not count).
 - Load order: bottom of the list = highest priority; on identical paths it wins.
 - Below an `override` directory the game finds files by name only, in any subfolder. Two mods
   shipping a file with the same name there conflict even at different paths, so only the copy
@@ -434,6 +435,50 @@ updates and on "verify integrity of game files". Launching the game from dao-mod
 applies the kept copy again; without one, it warns that the executable is not patched. Tools
 → LAA and `dao-modman laa patch` without `--exe` apply the kept copy too. After `laa restore`
 (or Tools → Restore), launching leaves the original alone until the patch is applied again.
+
+## DAOLib and game-folder mods
+
+[DAOLib](https://www.nexusmods.com/dragonage/mods/7052) loads native plugins: mods written in
+C++ that run inside the game. It is `bin_ship/dinput8.dll` with address files in
+`bin_ship/daolib/addresses/`, and each plugin is a folder `bin_ship/daolib/plugins/<name>/`
+holding `<name>.dll`. These files belong in the game's install dir, not the user dir, and
+dao-modman puts them there. Tools → Install DAOLib gets its main file from Nexus like any
+other mod (with a free account through the download page); without an API key it opens the
+mod's page. A plugin enabled without DAOLib gets a warning at apply.
+
+A mod is a game-folder mod (`plugin` in the Kind column) when its archive has:
+
+- a `bin_ship/` folder, at the top or inside another folder: installed into `bin_ship`;
+- else plugin folders `<name>/<name>.dll`, such as `questtracker/questtracker.dll` or
+  `plugins/debuglog/debuglog.dll`: each goes into `bin_ship/daolib/plugins/<name>/`;
+- else `.asi` files (mods for an ASI loader): their folder goes into `bin_ship`.
+
+Files beside these folders, such as licenses and sources, are not installed. A mod that also
+has files for the user dir (a dazip, an override package, or game resources such as `.erf`
+or `.gda` outside the plugin) is `mixed` and is not installed at all yet; neither is a mod
+with DLLs in a layout none of the rules above fits. Apply never overwrites a file it did not
+write, in `bin_ship` as anywhere else; unapply removes what it wrote there.
+
+Several mods replace `bin_ship/dinput8.dll` (DAOLib, ASI loaders, Native Controller
+Framework, Cheat Menu): only one copy can be used, and they show up as a conflict. Some of
+them load the other one when it is renamed (`dinput8.chain.dll` for DAOLib); dao-modman
+does not do that renaming.
+
+### Proton and Wine
+
+Wine prefers its own copy of a system DLL to the one in `bin_ship`, so DAOLib's `dinput8.dll`
+(and `d3d9.dll`, `xinput1_3.dll` and the like from other mods) are only loaded with an
+override in the game's Steam launch options (Steam → Dragon Age → Properties → General):
+
+    WINEDLLOVERRIDES="dinput8=n,b" %command%
+
+After installing DAOLib, and in Tools → Check the Proton launch options, dao-modman reads the
+launch options from Steam's `localconfig.vdf`, shows the line to use (your options with the
+override added) and copies it to the clipboard. Apply warns while one is missing.
+dao-modman never changes Steam's settings: Steam rewrites them while it runs. With a
+`launch_command` in `config.toml`, the variable goes into that command instead. A mod's
+`d3d9.dll` takes the place of Proton's DXVK. `dao-modman daolib` prints the same on the
+command line.
 
 ## Developer console
 

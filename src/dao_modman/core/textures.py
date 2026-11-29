@@ -12,6 +12,7 @@ import struct
 from dataclasses import dataclass, field
 
 from . import deploy
+from .pathops import in_game_dir
 
 HEADER_SIZE = 128
 LIMITS = {0: "No limit", 1024: "1K (1024 px)", 2048: "2K (2048 px)", 4096: "4K (4096 px)"}
@@ -126,7 +127,9 @@ def limit(plan: deploy.Plan, max_size: int, progress: deploy.Progress | None = N
     textures = [
         item
         for item in plan.files
-        if item.content is None and item.target.casefold().endswith(SUFFIX)
+        if item.content is None
+        and item.target.casefold().endswith(SUFFIX)
+        and not in_game_dir(item.target)  # a plugin's own data, read by the plugin
     ]
     for index, item in enumerate(textures):
         item.reduction = None
