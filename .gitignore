@@ -3,6 +3,7 @@ __pycache__/
 .env
 .venv/
 dist/
+**/*.zip
 .pytest_cache/
 .ruff_cache/
 downloads/
