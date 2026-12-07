@@ -99,15 +99,19 @@ zip_add() {
         local -a excludes=()
         local pattern
         for pattern in "$@"; do excludes+=("-x!${pattern//\//\\}"); done
-        # 7z is a Windows program: Windows paths, and no path conversion by Git Bash
-        ( cd "$dir" && MSYS2_ARG_CONV_EXCL='*' "$(sevenzip)" a -tzip -bso0 -bsp0 \
+        # 7z is a Windows program: Windows paths, and no path conversion by Git Bash.
+        # Store, don't compress (-mx=0): the library is mostly compressed mod archives
+        # already, so compressing them is slow for no gain. -bb0 drops the file list,
+        # -bsp1 keeps the progress line, so a multi-GB export does not look frozen.
+        ( cd "$dir" && MSYS2_ARG_CONV_EXCL='*' "$(sevenzip)" a -tzip -mx=0 -bb0 -bso0 -bsp1 \
               "$(cygpath -w "$zip")" "$name" "${excludes[@]}" )
     else
         need zip
         local -a excludes=()
         local pattern
         for pattern in "$@"; do excludes+=(-x "$pattern"); done
-        ( cd "$dir" && zip -rqy "$zip" "$name" "${excludes[@]}" )
+        # -0: store, don't compress (see the 7z branch above). Fast enough to stay quiet.
+        ( cd "$dir" && zip -r -0 -q -y "$zip" "$name" "${excludes[@]}" )
     fi
 }
 
