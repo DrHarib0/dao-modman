@@ -331,6 +331,24 @@ def test_replace_archive_keeps_id_order_and_ops(tmp_path: Path, library: Library
     assert [p.name for p in library.dirs.mods.iterdir() if p.name.startswith(".")] == []
 
 
+def test_rules_that_an_update_leaves_without_files_are_reported(
+    tmp_path: Path, library: Library
+) -> None:
+    mod = library.import_archive(make_zip(tmp_path / "v1.zip", {"a.erf": "1", "opt/b.erf": "b"}))
+    mod.ops = [PathOp("exclude", "packages/core/override/v1/opt")]
+    library.save_mod(mod)
+    problems: list[str] = []
+    library.selection(mod, problems)
+    assert problems == []
+    assert library.dead_ops(mod) == []
+
+    library.replace_archive(mod, make_zip(tmp_path / "v2.zip", {"a.erf": "2", "extra/b.erf": "b"}))
+    library.selection(mod, problems)
+    assert problems == ["v1: exclude packages/core/override/v1/opt matches no file"]
+    assert library.dead_ops(mod) == mod.ops
+    assert "packages/core/override/v1/extra/b.erf" in library.targets(mod)  # back in
+
+
 def test_rar_falls_back_to_the_next_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """bsdtar cannot read solid rar archives; another tool must get its turn."""
     archive = tmp_path / "solid.rar"

@@ -661,6 +661,15 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog wide tall"):
             yield Label(f"Files of {self.mod.name}", classes="title", markup=False)
+            if dead := pathops.dead_ops(self.base, self.ops):
+                shown = ", ".join(op.describe() for op in dead[:3])
+                more = f" and {len(dead) - 3} more" if len(dead) > 3 else ""
+                yield Label(
+                    f"{len(dead)} rule(s) match no file and are dropped on save: {shown}{more}",
+                    id="dead-ops",
+                    classes="hint",
+                    markup=False,
+                )
             yield PathOpsTree("Dragon Age/", id="targets")
             yield Input(placeholder="filter by part of a file or folder name", id="filter")
             yield Label(
@@ -828,7 +837,8 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
             self.rebuild()
 
     def action_save(self) -> None:
-        self.dismiss(self.ops)
+        dead = pathops.dead_ops(self.base, self.ops)
+        self.dismiss([op for op in self.ops if op not in dead])
 
     def action_cancel(self) -> None:
         """Escape leaves the filter first, and only then the dialog."""

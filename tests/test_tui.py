@@ -183,6 +183,26 @@ async def test_path_ops_cancel_and_undo(tmp_path: Path, dirs: Dirs, user_dir: Pa
     assert Library(dirs).mods["mod"].ops == []
 
 
+async def test_path_ops_dialog_drops_rules_that_match_nothing(
+    tmp_path: Path, dirs: Dirs, user_dir: Path
+) -> None:
+    library = Library(dirs)
+    mod = library.import_archive(make_zip(tmp_path / "mod.zip", {"a.erf": "a", "b.erf": "b"}))
+    live, dead = PathOp("exclude", f"{OVERRIDE}/mod/b.erf"), PathOp("exclude", f"{OVERRIDE}/x")
+    mod.ops = [live, dead]
+    library.save_mod(mod)
+    app = make_app(tmp_path, dirs, user_dir)
+    async with app.run_test(size=(140, 40)) as pilot:
+        assert "1 file rule(s) match nothing" in rows(app)[0][-1]
+        await pilot.press("e")
+        note = str(app.screen.query_one("#dead-ops", Label).render())
+        assert note.startswith("1 rule(s) match no file") and dead.describe() in note
+        await pilot.press("s")
+        await pilot.pause()
+        assert "match nothing" not in rows(app)[0][-1]
+    assert Library(dirs).mods["mod"].ops == [live]
+
+
 async def test_add_from_nexus(tmp_path: Path, dirs: Dirs, user_dir: Path) -> None:
     payload_path = tmp_path / "payload.zip"
     with zipfile.ZipFile(payload_path, "w") as zf:

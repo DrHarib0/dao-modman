@@ -465,6 +465,14 @@ class ModManApp(App[None]):
             for cell in (number, ENABLED if enabled else "", *rest)
         ]
 
+    def _dead_ops_note(self, mod: Mod) -> str:
+        """Says that some of the mod's file rules name no file (any more)."""
+        try:
+            dead = len(self.library.dead_ops(mod)) if mod.ops else 0
+        except pathops.PathOpError:
+            return ""  # _ignored_note shows "?" for it
+        return f"{dead} file rule(s) match nothing" if dead else ""
+
     def _ignored_note(self, mod: Mod) -> str:
         """How many of the mod's files are not installed (ignore patterns and excludes)."""
         try:
@@ -558,6 +566,7 @@ class ModManApp(App[None]):
             notes += self._overwrite_notes(*overwrites.get(mod.id, (set(), set())))
             notes += ["update"] if mod.id in self.updates else []
             notes += [note] if (note := self._options_note(mod)) else []
+            notes += [note] if (note := self._dead_ops_note(mod)) else []
             cells = (
                 str(index),
                 mod.name,
@@ -988,6 +997,9 @@ class ModManApp(App[None]):
         self.updates.discard(mod.id)
         self.refresh_table(select=mod.id)
         self.notify(f"{'Updated' if updated else 'Installed'} {mod.name}", markup=False)
+        if updated and (note := self._dead_ops_note(mod)):
+            message = f"{mod.name}: {note} any more (e → Files)"
+            self.notify(message, severity="warning", markup=False)
         if daolib.is_daolib(mod) and not updated:
             self.show_wine_advice()
         self.load_endorsements()  # the new mod's; a sibling's status costs no request

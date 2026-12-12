@@ -18,6 +18,7 @@ from .models import (
     ArchiveInfo,
     Mod,
     NexusInfo,
+    PathOp,
     Profile,
     ProfileEntry,
 )
@@ -216,7 +217,17 @@ class Library:
         """`(installed, left out)` target -> source mappings: the ignore patterns and the
         mod's exclude/include operations applied."""
         mapping = self.default_targets(mod, problems, ignored=True)
-        return pathops.select(mapping, self.ignore.matches, mod.ops)
+        chosen = pathops.select(mapping, self.ignore.matches, mod.ops)
+        if problems is not None:
+            problems += [
+                f"{mod.id}: {op.describe()} matches no file"
+                for op in pathops.dead_ops(mapping, mod.ops)
+            ]
+        return chosen
+
+    def dead_ops(self, mod: Mod) -> list[PathOp]:
+        """The mod's path operations that name none of its files, e.g. after an update."""
+        return pathops.dead_ops(self.default_targets(mod, ignored=True), mod.ops)
 
     def targets(self, mod: Mod, problems: list[str] | None = None) -> dict[str, str]:
         """Target path -> source file (relative to the mod's files dir) of what is installed."""
