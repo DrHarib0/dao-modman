@@ -13,6 +13,7 @@ from dao_modman.core.pathops import (
     game_layout,
     in_game_dir,
     kind,
+    loose_root,
     matches,
     resolve,
     select,
@@ -66,6 +67,44 @@ def test_kind() -> None:
     assert kind([*dazip, "tex.dds"], ignored) == "mixed"  # textures are game files
     assert kind([*dazip, "chargenmorphcfg.xml"], ignored) == "mixed"
     assert kind([*dazip, "readme.txt"]) == "mixed"  # without rules, every loose file counts
+
+
+@pytest.mark.parametrize(
+    ("files", "root"),
+    [
+        (["Foo/a.erf", "Foo/sub/b.erf"], "Foo"),
+        (["Foo-1.2/Foo/a.erf", "Foo-1.2/Foo/sub/b.erf"], "Foo-1.2/Foo"),  # nested: one root
+        (["Foo/sub/a.erf"], "Foo/sub"),  # a single file: its folder
+        (["a.erf", "Foo/b.erf"], ""),  # a file at the top: no wrapper
+        (["Foo/a.erf", "Bar/b.erf"], ""),
+        (["Foo/a.erf", "Foobar/b.erf"], ""),  # whole folder names only
+        (["readme.txt", "Foo/a.erf"], "Foo"),  # ignored files do not count
+        (["X.dazip/Manifest.xml", "X.dazip/Contents/addins/x/a.erf", "Foo/b.erf"], "Foo"),
+        (["X.dazip/Manifest.xml", "X.dazip/Contents/addins/x/a.erf"], ""),  # no loose files
+        (["readme.txt", "Foo/readme.txt", "Foo/a.erf"], ""),  # would get the same target
+    ],
+)
+def test_loose_root(files: list[str], root: str) -> None:
+    assert loose_root(files, IgnoreRules().matches) == root
+
+
+def test_a_wrapper_folder_does_not_change_the_targets() -> None:
+    mod = Mod(id="m", name="M")
+    plain = default_mapping(mod, ["a.erf", "sub/b.erf"])
+    wrapped = default_mapping(mod, ["Foo-1.2/Foo/a.erf", "Foo-1.2/Foo/sub/b.erf"])
+    assert (
+        list(plain)
+        == list(wrapped)
+        == [
+            "packages/core/override/m/a.erf",
+            "packages/core/override/m/sub/b.erf",
+        ]
+    )
+    # an explicit root wins: files that are left out still go where they would
+    assert default_mapping(mod, ["readme.txt", "Foo/a.erf"], root="Foo") == {
+        "packages/core/override/m/a.erf": "Foo/a.erf",
+        "packages/core/override/m/readme.txt": "readme.txt",
+    }
 
 
 def test_default_mapping_leaves_ignored_files_out() -> None:

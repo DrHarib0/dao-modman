@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import addins, deploy, pathops
+from . import addins, deploy
 from .archive import sha256_file
 from .dazip import AddIn
 from .library import Library, LibraryError, slugify
@@ -166,23 +166,21 @@ def pack(group: Group, archive: Path) -> None:
             zf.write(path, f"{prefix}/{rel}")
 
 
-def _target(mod: Mod, group: Group, rel: str) -> str:
-    """Where an original of the group is installed from the library.
-
-    Override files go to the mod's own folder (the game finds them by name, wherever they
-    are); AddIns and other packages to exactly where they were.
-    """
-    if group.folder is None:
-        return rel
-    return f"{pathops.OVERRIDE_DIR}/{mod.id}/{rel[len(group.folder) + 1 :]}"
-
-
 def _verify(library: Library, mod: Mod, group: Group) -> None:
-    """Every original must deploy from a library file with the same content."""
+    """Every original must deploy from a library file with the same content.
+
+    Override files are installed to the mod's own folder (the game finds them by name,
+    wherever they are), so for them it is enough that their library copy is installed;
+    AddIns and other packages must go to exactly where they were.
+    """
     targets = {target.casefold(): source for target, source in library.targets(mod).items()}
+    installed = {source.casefold(): source for source in targets.values()}
     files_dir = library.files_dir(mod.id)
     for rel, path in group.files:
-        source = targets.get(_target(mod, group, rel).casefold())
+        if group.folder is None:
+            source = targets.get(rel.casefold())
+        else:  # the path it was packed under: see pack
+            source = installed.get(rel[len(group.folder) + 1 :].casefold())
         if source is None:
             raise AdoptError(f"{mod.name}: {rel} would not be installed again")
         if sha256_file(files_dir / source) != sha256_file(path):
