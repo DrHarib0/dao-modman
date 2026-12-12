@@ -10,7 +10,7 @@ the game's install dir (the user dir has no such folder), see `in_game_dir`.
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
@@ -265,6 +265,20 @@ def validate(op: PathOp) -> PathOp:
         raise PathOpError(f"{op.describe()}: {exc}") from exc
 
 
+def _named(op: PathOp, targets: Iterable[str]) -> list[str]:
+    """The targets an operation names. A glob only counts as one when it is not also the
+    literal path of a file or folder."""
+    targets = list(targets)
+    glob = not any(matches(op.path, target, glob=False) for target in targets)
+    return [target for target in targets if matches(op.path, target, glob=glob)]
+
+
+def dead_ops(targets: Iterable[str], ops: list[PathOp]) -> list[PathOp]:
+    """The operations that name none of `targets`, e.g. after an update moved the files."""
+    targets = list(targets)
+    return [op for op in ops if not _named(validate(op), targets)]
+
+
 def select[T](
     mapping: dict[str, T], ignored: Callable[[T], bool] | None, ops: list[PathOp]
 ) -> tuple[dict[str, T], dict[str, T]]:
@@ -276,10 +290,8 @@ def select[T](
     """
     installed = {t: not (ignored and ignored(source)) for t, source in mapping.items()}
     for op in map(validate, ops):
-        glob = not any(matches(op.path, target, glob=False) for target in mapping)
-        for target in mapping:
-            if matches(op.path, target, glob=glob):
-                installed[target] = op.op == OP_INCLUDE
+        for target in _named(op, mapping):
+            installed[target] = op.op == OP_INCLUDE
     chosen = {t: source for t, source in sorted(mapping.items()) if installed[t]}
     left_out = {t: source for t, source in sorted(mapping.items()) if not installed[t]}
     return chosen, left_out

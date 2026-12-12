@@ -8,6 +8,7 @@ from dao_modman.core.pathops import (
     MIXED_PROBLEM,
     UNKNOWN_PROBLEM,
     PathOpError,
+    dead_ops,
     default_mapping,
     game_layout,
     in_game_dir,
@@ -129,6 +130,30 @@ def test_ops_run_in_order() -> None:
     assert installed(ops) == [file, "override/mod/a.erf", "override/mod/docs/readme.txt"]
     # reversed, the exclude wins again
     assert file not in installed(ops[::-1])
+
+
+def test_dead_ops() -> None:
+    live = [
+        PathOp("exclude", "override/mod/a.erf"),
+        PathOp("exclude", "override/MOD/optional"),  # a folder, without case
+        PathOp("include", "override/mod/docs/readme.txt"),  # ignored files still count
+        PathOp("exclude", "*.erf"),
+    ]
+    dead = [
+        PathOp("exclude", "override/mod/gone.erf"),
+        PathOp("exclude", "override/mod/Opt"),  # a prefix of a name is not a folder
+        PathOp("exclude", "*.dds"),
+    ]
+    assert dead_ops(MAPPING, live + dead) == dead
+
+
+def test_dead_ops_with_a_glob_that_is_also_a_literal_name() -> None:
+    mapping = {"a/tex[1].dds": "1", "a/tex1.dds": "2"}
+    assert dead_ops(mapping, [PathOp("exclude", "a/tex[1].dds")]) == []
+    assert dead_ops({"a/tex1.dds": "2"}, [PathOp("exclude", "a/tex[1].dds")]) == []
+    assert dead_ops({"a/tex2.dds": "2"}, [PathOp("exclude", "a/tex[1].dds")]) == [
+        PathOp("exclude", "a/tex[1].dds")
+    ]
 
 
 def test_names_with_glob_characters_are_matched_literally() -> None:
