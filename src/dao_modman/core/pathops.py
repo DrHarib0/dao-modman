@@ -167,13 +167,44 @@ def game_layout(files: list[str], ignored: Ignored | None = None) -> GameLayout:
     return layout
 
 
-def default_mapping(mod: Mod, files: list[str], ignored: Ignored | None = None) -> dict[str, str]:
+def loose_root(files: list[str], ignored: Ignored | None = None) -> str:
+    """The folder that holds all loose override files of a mod: a wrapper, or "" for none.
+
+    Only files outside every dazip and override package count, and no ignored ones, so a
+    readme next to the wrapper does not keep it. Nested wrappers are one root (`A/B`). An
+    ignored file outside the root keeps its path, so the root is "" if such a file would
+    get the same target as one from inside it.
+    """
+    dazips, packages = package_roots(files)
+    roots = {**dazips, **packages}
+    loose = [rel for rel in files if dazip.owner(roots, rel) is None]
+    counted = [rel for rel in loose if not (ignored and ignored(rel))]
+    if not counted:
+        return ""
+    common = posixpath.dirname(counted[0]).split("/")
+    for rel in counted[1:]:
+        parts = posixpath.dirname(rel).split("/")
+        while parts[: len(common)] != common:
+            common.pop()
+    root = "/".join(common)
+    if root:
+        inside = {rel[len(root) + 1 :].casefold() for rel in loose if rel.startswith(root + "/")}
+        if any(rel.casefold() in inside for rel in loose if not rel.startswith(root + "/")):
+            return ""
+    return root
+
+
+def default_mapping(
+    mod: Mod, files: list[str], ignored: Ignored | None = None, *, root: str | None = None
+) -> dict[str, str]:
     """Map target path (relative to the game user dir) -> file inside `mods/<id>/files/`.
 
     Files of a dazip go where its `Contents/` folder says, files of an override package
     where its `BioWare/Dragon Age/` folder says; whatever else is in such a package
     (Manifest.xml, extras) is not installed. Files outside any package are loose override
-    files. Ignored files are left out altogether.
+    files: they go to the mod's own override folder without their wrapper folder `root`
+    (default: `loose_root` by `ignored`), so a version that adds or drops one installs to
+    the same place. Ignored files are left out altogether.
 
     A mod with game-folder files (see `game_layout`) installs those below `bin_ship/` and
     nothing else, or nothing at all if it has a problem.
@@ -192,18 +223,20 @@ def default_mapping(mod: Mod, files: list[str], ignored: Ignored | None = None) 
         return mapping
     dazips, packages = package_roots(files)
     roots = {**dazips, **packages}
+    wrapper = loose_root(files, ignored) if root is None else root
     mapping: dict[str, str] = {}
     for rel in files:
         if ignored is not None and ignored(rel):
             continue
-        root = dazip.owner(roots, rel)
-        if root is None:
-            mapping[f"{OVERRIDE_DIR}/{mod.id}/{rel}"] = rel
-        elif root in packages:
-            if target := overridepkg.target(root, rel):
+        owner = dazip.owner(roots, rel)
+        if owner is None:
+            inner = rel[len(wrapper) + 1 :] if wrapper and rel.startswith(wrapper + "/") else rel
+            mapping[f"{OVERRIDE_DIR}/{mod.id}/{inner}"] = rel
+        elif owner in packages:
+            if target := overridepkg.target(owner, rel):
                 mapping[target] = rel
         else:
-            head, _, rest = rel[len(root) + 1 if root else 0 :].partition("/")
+            head, _, rest = rel[len(owner) + 1 if owner else 0 :].partition("/")
             if head.casefold() == dazip.CONTENTS and rest:
                 mapping[rest] = rel
     return mapping

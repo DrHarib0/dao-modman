@@ -202,7 +202,12 @@ class Library:
             if problems is not None:
                 problems.append(f"{mod.id}: {layout.problem}")
             return {}
-        mapping = pathops.default_mapping(mod, files, None if ignored else self.ignore.matches)
+        mapping = pathops.default_mapping(
+            mod,
+            files,
+            None if ignored else self.ignore.matches,
+            root=pathops.loose_root(files, self.ignore.matches),  # the same with `ignored`
+        )
         for package in self.options(mod, problems):
             mapping, warnings = overridepkg.apply_options(
                 mapping, package.keys, mod.options, package.root, package.folder

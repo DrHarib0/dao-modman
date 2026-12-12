@@ -273,13 +273,13 @@ def test_identical_files_are_not_a_conflict(tmp_path: Path, library: Library) ->
 
     plan = deploy.build_plan(library)
     assert by_target(plan) == {
-        f"{OVERRIDE}/extras/x/t.gda": ["base", "extras"],
+        f"{OVERRIDE}/extras/t.gda": ["base", "extras"],  # x/ is a wrapper: dropped
         f"{OVERRIDE}/third/u.gda": ["extras", "third"],
     }
     assert set(plan.overwrites()) == {"base", "extras", "third"}
     # deployment is unchanged: one mod's copy per name, identical or not
     assert [f.target for f in plan.files if f.target.endswith("helper.gda")] == [
-        f"{OVERRIDE}/extras/x/helper.gda"
+        f"{OVERRIDE}/extras/helper.gda"
     ]
 
 

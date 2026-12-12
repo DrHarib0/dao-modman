@@ -349,6 +349,25 @@ def test_rules_that_an_update_leaves_without_files_are_reported(
     assert "packages/core/override/v1/extra/b.erf" in library.targets(mod)  # back in
 
 
+def test_an_update_that_adds_a_wrapper_folder_installs_to_the_same_place(
+    tmp_path: Path, library: Library
+) -> None:
+    files = {"a.erf": "1", "opt/b.erf": "b", "readme.txt": "r"}
+    mod = library.import_archive(make_zip(tmp_path / "v1.zip", files))
+    mod.ops = [PathOp("exclude", "packages/core/override/v1/opt")]
+    library.save_mod(mod)
+    before = library.selection(mod)
+
+    wrapped = {f"Mod-2.0/{rel}": "2" for rel in ("a.erf", "opt/b.erf")}
+    wrapped["readme.txt"] = "r"  # left at the top, next to the wrapper: ignored
+    library.replace_archive(mod, make_zip(tmp_path / "v2.zip", wrapped))
+    problems: list[str] = []
+    after = library.selection(mod, problems)
+    assert [list(part) for part in after] == [list(part) for part in before]
+    assert after[0] == {"packages/core/override/v1/a.erf": "Mod-2.0/a.erf"}
+    assert problems == []
+
+
 def test_rar_falls_back_to_the_next_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """bsdtar cannot read solid rar archives; another tool must get its turn."""
     archive = tmp_path / "solid.rar"

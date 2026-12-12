@@ -167,6 +167,23 @@ def test_failure_leaves_the_game_dir_alone(
     assert registered(modded) == ["hand_addin", "DAO_PRC_CP_1"]
 
 
+def test_adopt_a_folder_whose_files_are_all_in_a_subfolder(
+    library: Library, user_dir: Path
+) -> None:
+    write(user_dir / f"{OVERRIDE}/Wrapped/inner/a.uti", "a")
+    write(user_dir / f"{OVERRIDE}/Wrapped/inner/deeper/b.uti", "b")
+    found = adopt.find(library, user_dir, library.dirs.deployed_file)
+    result = adopt.adopt(library, user_dir, found)  # verifies the library copies
+
+    [mod] = result.mods
+    assert set(library.targets(mod)) == {  # the wrapper is not part of the target
+        f"{OVERRIDE}/wrapped/a.uti",
+        f"{OVERRIDE}/wrapped/deeper/b.uti",
+    }
+    deploy.apply(deploy.build_plan(library), user_dir, library.dirs.deployed_file)
+    assert (user_dir / f"{OVERRIDE}/wrapped/deeper/b.uti").read_text() == "b"
+
+
 def test_nothing_to_adopt(library: Library, user_dir: Path) -> None:
     found = adopt.find(library, user_dir, library.dirs.deployed_file)
     assert found.groups == [] and found.file_count == 0
