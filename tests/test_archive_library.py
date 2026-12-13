@@ -331,6 +331,21 @@ def test_replace_archive_keeps_id_order_and_ops(tmp_path: Path, library: Library
     assert [p.name for p in library.dirs.mods.iterdir() if p.name.startswith(".")] == []
 
 
+def test_replace_archive_refuses_another_kind(tmp_path: Path, library: Library) -> None:
+    mod = library.import_archive(make_zip(tmp_path / "v1.zip", {"a.erf": "1"}))
+    dazip = make_dazip(tmp_path / "v2.dazip")
+    with pytest.raises(
+        LibraryError, match="new version is a dazip mod, the installed one an override"
+    ):
+        library.replace_archive(mod, dazip, version="2.0")
+
+    reloaded = Library(library.dirs)  # nothing changed
+    assert reloaded.mods["v1"].kind == KIND_OVERRIDE
+    assert reloaded.mods["v1"].archive.file == "v1.zip"
+    assert (library.files_dir("v1") / "a.erf").read_text() == "1"
+    assert [p.name for p in library.dirs.mods.iterdir() if p.name.startswith(".")] == []
+
+
 def test_rar_falls_back_to_the_next_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """bsdtar cannot read solid rar archives; another tool must get its turn."""
     archive = tmp_path / "solid.rar"

@@ -40,6 +40,10 @@ class PackageOptions:
     keys: list[OptionKey]
 
 
+def _a(word: str) -> str:
+    return f"{'an' if word[:1] in 'aeiou' else 'a'} {word}"
+
+
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     return slug or "mod"
@@ -361,12 +365,26 @@ class Library:
         *,
         version: str = "",
         nexus: NexusInfo | None = None,
+        same_kind: bool = True,
     ) -> Mod:
-        """Swap a mod's files for a new archive, keeping its id, load order and path ops."""
+        """Swap a mod's files for a new archive, keeping its id, load order and path ops.
+
+        With `same_kind`, an archive of another kind (e.g. a dazip replacing loose files) is
+        refused: everything about where its files go changes, so it is a new mod.
+        """
         archive = self._store(archive)
         stage = Path(tempfile.mkdtemp(prefix=".import-", dir=self.dirs.mods))
         try:
             files = self._stage(archive, stage)
+            kind = pathops.kind(archives.list_files(files), self.ignore.matches)
+            # by the current ignore patterns, not the kind stored when it was added
+            installed = pathops.kind(self.list_files(mod.id), self.ignore.matches)
+            if same_kind and kind != installed:
+                raise LibraryError(
+                    f"{mod.name}: the new version is {_a(kind)} mod, the installed one"
+                    f" {_a(installed)} mod. Remove the installed one first, then install the"
+                    " new one."
+                )
             self._describe(mod, archive, files, mod.name, version)
             if nexus and mod.nexus and nexus.mod_id == mod.nexus.mod_id:
                 nexus.endorsed = mod.nexus.endorsed  # a newer file of the same Nexus mod
@@ -396,7 +414,10 @@ class Library:
             raise LibraryError(f"{mod.name}: {archive.name} is no longer in downloads{again}")
         if archives.sha256_file(archive) != mod.archive.sha256:
             raise LibraryError(f"{mod.name}: {archive.name} has changed since it was added{again}")
-        return self.replace_archive(mod, archive, version=mod.version, nexus=mod.nexus)
+        # the same archive: its kind only differs if the ignore patterns changed since
+        return self.replace_archive(
+            mod, archive, version=mod.version, nexus=mod.nexus, same_kind=False
+        )
 
     def remove(self, mod_id: str, *, delete_archive: bool = False) -> None:
         mod = self.mods.pop(mod_id)
