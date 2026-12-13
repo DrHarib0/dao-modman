@@ -282,6 +282,23 @@ def test_import_refuses_different_archive_with_same_name(tmp_path: Path, library
         library.import_archive(make_zip(tmp_path / "b/mod.zip", {"a": "2"}))
 
 
+def test_replace_archive_stores_a_newer_archive_of_the_same_name_aside(
+    tmp_path: Path, library: Library
+) -> None:
+    mod = library.import_archive(make_zip(tmp_path / "a/mod.zip", {"a.erf": "1"}))
+    for version in ("2", "3"):
+        library.replace_archive(mod, make_zip(tmp_path / version / "mod.zip", {"a.erf": version}))
+    assert mod.archive.file == "mod-3.zip"
+    assert sorted(p.name for p in library.dirs.downloads.iterdir()) == [
+        "mod-2.zip",
+        "mod-3.zip",
+        "mod.zip",
+    ]
+    library.replace_archive(mod, tmp_path / "2/mod.zip")  # one already there is used again
+    assert mod.archive.file == "mod-2.zip"
+    assert (library.files_dir(mod.id) / "a.erf").read_text() == "2"
+
+
 def test_failed_import_leaves_no_trace(tmp_path: Path, library: Library) -> None:
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"garbage")

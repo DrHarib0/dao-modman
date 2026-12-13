@@ -159,6 +159,10 @@ KEYS = [
     Key("r", "rename", "Rename", "Rename the mod", "Mod list"),
     Key("g", "group", "Group", "Assign the mod to a group", "Mod list"),
     Key("delete", "remove", "Remove", "Remove the mod from the library", "Mod list"),
+    Key("i", "import_file", "Import", "Import a local archive", "Mod list"),
+    Key(
+        "U", "update_from_file", "From file", "Update a local mod from a newer archive", "Mod list"
+    ),
     Key("h", "toggle_official", "DLC", "Hide or show the game's official DLC", "Mod list"),
     Key("slash", "filter", "Filter", "Filter the list by name or group", "Mod list", display="/"),
     Key("escape", "clear_filter", "Unfilter", "Clear the filter", "Mod list", display="esc"),
@@ -166,7 +170,6 @@ KEYS = [
     Key("p", "options", "Options", "Choose the variants of an override package", "Mod contents"),
     Key("v", "conflicts", "Conflicts", "Show the files the mod shares with others", "Mod contents"),
     Key("L", "items", "Items", "List the items a mod adds, by their in-game names", "Mod contents"),
-    Key("i", "import_file", "Import", "Import a local archive", "Nexus"),
     Key("o", "open_page", "Nexus page", "Open the mod's Nexus page in the browser", "Nexus"),
     Key("c", "check_updates", "Check", "Check Nexus for updates", "Nexus"),
     Key("u", "update", "Update", "Update the mod to its newest file", "Nexus"),
@@ -830,6 +833,37 @@ class ModManApp(App[None]):
         if linked:
             self.load_endorsements()
 
+    def action_update_from_file(self) -> None:
+        mod = self.current_mod()
+        if not mod:
+            return
+        if mod.nexus:
+            self.notify(f"{mod.name} is from Nexus: u updates it", markup=False)
+            return
+
+        def done(path: str | None) -> None:
+            if path:
+                self.update_from_file(mod, Path(path))
+
+        title = f"Update {mod.name} from archive"
+        self.push_screen(TextPromptScreen(title, placeholder="/path/to/mod.zip"), done)
+
+    @work
+    async def update_from_file(self, mod: Mod, path: Path) -> None:
+        try:
+            await asyncio.to_thread(self.library.replace_archive, mod, path)
+        except (LibraryError, OSError) as exc:
+            self.error(exc)
+            return
+        self.refresh_table(select=mod.id)
+        self._notify_updated(mod)
+
+    def _notify_updated(self, mod: Mod) -> None:
+        self.notify(f"Updated {mod.name}", markup=False)
+        if note := self._dead_ops_note(mod):
+            message = f"{mod.name}: {note} any more (e → Files)"
+            self.notify(message, severity="warning", markup=False)
+
     # -- nexus ------------------------------------------------------------
 
     @work
@@ -996,10 +1030,10 @@ class ModManApp(App[None]):
             panel.display = bool(panel.children)
         self.updates.discard(mod.id)
         self.refresh_table(select=mod.id)
-        self.notify(f"{'Updated' if updated else 'Installed'} {mod.name}", markup=False)
-        if updated and (note := self._dead_ops_note(mod)):
-            message = f"{mod.name}: {note} any more (e → Files)"
-            self.notify(message, severity="warning", markup=False)
+        if updated:
+            self._notify_updated(mod)
+        else:
+            self.notify(f"Installed {mod.name}", markup=False)
         if daolib.is_daolib(mod) and not updated:
             self.show_wine_advice()
         self.load_endorsements()  # the new mod's; a sibling's status costs no request

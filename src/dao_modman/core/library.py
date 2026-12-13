@@ -307,18 +307,26 @@ class Library:
             None,
         )
 
-    def _store(self, archive: Path) -> Path:
-        """Make sure the archive lives in `downloads/`; returns its path there."""
+    def _store(self, archive: Path, *, rename: bool = False) -> Path:
+        """Make sure the archive lives in `downloads/`; returns its path there.
+
+        If a different archive of the same name is there already, this is an error, or with
+        `rename` the archive is stored as `name-2.zip` (or the next free number).
+        """
         archive = archive.expanduser().resolve()
         if not archive.is_file():
             raise LibraryError(f"not a file: {archive}")
         if archive.parent == self.dirs.downloads.resolve():
             return archive
-        stored = self.dirs.downloads / archive.name
+        sha256 = archives.sha256_file(archive)
+        stored, counter = self.dirs.downloads / archive.name, 2
+        while stored.exists() and archives.sha256_file(stored) != sha256:
+            if not rename:
+                raise LibraryError(f"a different {archive.name} already exists in downloads")
+            stored = stored.with_name(f"{Path(archive.name).stem}-{counter}{archive.suffix}")
+            counter += 1
         if not stored.exists():
             shutil.copy2(archive, stored)
-        elif archives.sha256_file(stored) != archives.sha256_file(archive):
-            raise LibraryError(f"a different {archive.name} already exists in downloads")
         return stored
 
     def _describe(
@@ -388,7 +396,7 @@ class Library:
         With `same_kind`, an archive of another kind (e.g. a dazip replacing loose files) is
         refused: everything about where its files go changes, so it is a new mod.
         """
-        archive = self._store(archive)
+        archive = self._store(archive, rename=True)  # a newer version, often named the same
         stage = Path(tempfile.mkdtemp(prefix=".import-", dir=self.dirs.mods))
         try:
             files = self._stage(archive, stage)

@@ -135,9 +135,10 @@ The bar at the bottom shows the everyday keys; `?` lists all of them.
 | `K` / `J`        | move mod up / down in the load order     |
 | `r`              | rename mod (display name only)           |
 | `g`              | set group                                |
+| `i`              | import a local archive                   |
+| `U`              | update a local mod from a newer archive  |
 | `p`              | options of an override package           |
 | `n`              | add mod from Nexus (URL, id or `nxm://`) |
-| `i`              | import a local archive                   |
 | `e`              | choose which files of a mod are installed |
 | `o`              | open the mod's Nexus page in the browser |
 | `c`              | check Nexus for updates                  |

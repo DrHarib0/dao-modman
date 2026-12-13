@@ -25,6 +25,7 @@ from dao_modman.tui.screens import (
     PathOpsScreen,
     PathTree,
     ProgressScreen,
+    TextPromptScreen,
 )
 
 from .conftest import make_dazip, make_zip
@@ -213,6 +214,42 @@ async def test_path_ops_dialog_lists_and_drops_rules_that_match_nothing(
         await pilot.pause()
         assert "match nothing" not in rows(app)[0][-1]
     assert Library(dirs).mods["mod"].ops == [live]
+
+
+async def test_update_a_local_mod_from_a_file(tmp_path: Path, dirs: Dirs, user_dir: Path) -> None:
+    library = Library(dirs)
+    mod = library.import_archive(make_zip(tmp_path / "v1/mod.zip", {"a.erf": "1", "b.erf": "b"}))
+    mod.ops = [PathOp("exclude", f"{OVERRIDE}/mod/b.erf")]
+    library.save_mod(mod)
+    library.import_archive(
+        make_zip(tmp_path / "nexus.zip", {"n.erf": "n"}), nexus=NexusInfo("dragonage", 7, 22)
+    )
+    # the newer version has the same file name, and a wrapper folder; b.erf is gone
+    new = make_zip(tmp_path / "v2/mod.zip", {"Mod/a.erf": "2", "Mod/c.erf": "c"})
+    app = make_app(tmp_path, dirs, user_dir)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("U")
+        app.screen.query_one(Input).value = str(new)
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert [n.message for n in app._notifications] == [
+            "Updated mod",
+            "mod: 1 file rule(s) match nothing any more (e \u2192 Files)",
+        ]
+        assert [row[2] for row in rows(app)] == ["mod", "nexus"]  # same id and place
+
+        await pilot.press("down", "U")  # a Nexus mod is updated from Nexus
+        await pilot.pause()
+        assert not isinstance(app.screen, TextPromptScreen)
+        assert [n.message for n in app._notifications][-1] == "nexus is from Nexus: u updates it"
+
+    reloaded = Library(dirs).mods["mod"]
+    assert reloaded.archive.file == "mod-2.zip"  # mod.zip in downloads is the old version
+    assert set(Library(dirs).targets(reloaded)) == {
+        f"{OVERRIDE}/mod/a.erf",
+        f"{OVERRIDE}/mod/c.erf",
+    }
 
 
 async def test_add_from_nexus(tmp_path: Path, dirs: Dirs, user_dir: Path) -> None:
