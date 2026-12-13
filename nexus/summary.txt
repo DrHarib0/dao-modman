@@ -1,0 +1,1 @@
+A terminal mod manager for Windows and Linux (Steam/Proton): load order, dazips, .override packages, conflict detection, Nexus downloads and updates, LAA patch and console in one place.

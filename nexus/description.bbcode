@@ -1,0 +1,41 @@
+[size=6]dao-modman[/size]
+
+A mod manager for Dragon Age: Origins that runs in the terminal, on Windows and on Linux (Steam/Proton), heavily inspired by [url=https://www.modorganizer.org/]Mod Organizer 2[/url].
+
+Origins is old, and a modded game needs a lot of mods: dazips, override files, .override packages, a merged character creator list, the LAA patch, the developer console. Most of the tools for that were made for Windows, and each does one part. dao-modman does it all in one place, and can take your override folder back to a clean state at any time.
+
+dao-modman is in beta testing. Source code, issues and the full documentation: [url=https://github.com/DrHarib0/dao-modman]dao-modman on GitHub[/url].
+[heading]Features[/heading]
+[list]
+[*][b]Load order[/b] is set in the manager: no more prefixes on mod folders.
+[*][b]dazip installation[/b] without daoupdater or any other tool.
+[*][b]Mixed mods[/b] with both AddIns and override files, which often need manual steps with other mod managers.
+[*][b]Configurable mods[/b] in the .override format of [url=https://www.nexusmods.com/dragonage/mods/277]DAO-Modmanager[/url].
+[*][b]chargenmorphcfg.xml merging[/b] runs by itself when you add or remove a mod with character morphs.
+[*][b]Nexus Mods integration[/b]: download mods ("Mod Manager Download" links included), check for updates and endorse mods.
+[*][b]Archive formats[/b]: .dazip, .override, .zip, .7z and .rar, also nested.
+[*][b]Fast apply[/b]: only what changed is written, and files are linked or cloned instead of copied where the file system allows, so applying takes no extra disk space.
+[*][b]Conflict detection[/b]: see which mod overwrites which, and decide by load order or by leaving single files out.
+[*][b]Mix and match[/b]: pick which files of a mod you want. The folder structure is taken care of, and your choice stays when you switch the mod off and on again.
+[*][b]Game setup[/b]: the LAA patch, so the game can use 4 GB of RAM instead of 2 GB; the developer console; scaling down modded textures so a heavily modded game fits in those 4 GB.
+[*][b]Item browser[/b]: list the items a mod adds, by their in-game names. The item list of [url=https://www.nexusmods.com/dragonage/mods/1825]Add Any Item Visual Deluxe[/url] is written for you when it is installed.
+[*][b]Existing installations[/b]: mods you installed by hand can be taken over into the library.
+[/list]
+[heading]Installation[/heading]
+[b]Windows:[/b] download dao-modman-windows.zip from the Files tab, put dao-modman.exe wherever you like and double-click it. It opens in Windows Terminal (the default on Windows 11). The first start needs an internet connection: it downloads Python and the newest dao-modman into a folder of its own, which takes a minute. The README.txt in the zip explains updating and uninstalling.
+
+Windows may warn about an "unrecognized app", because the exe is not signed: click "More info", then "Run anyway".
+
+[b]Linux:[/b] install it with [url=https://docs.astral.sh/uv/getting-started/installation/]uv[/url] ("uv tool install dao-modman") or pipx ("pipx install dao-modman"), then run "dao-modman" in a terminal.
+
+On the first start a setup wizard finds the game, asks for your personal Nexus Mods API key, offers to handle "Mod Manager Download" links and checks the game's setup. Create the key under [url=https://www.nexusmods.com/settings/api-keys]Account Settings → API Keys[/url]; use your own key and never share it.
+
+dao-modman says when a new version is out, and updates itself from its Tools menu (key t).
+[heading]Compatibility[/heading]
+Tested with the Steam release of the game, on Windows and on Linux with Proton. Other installs work when you set their folders and launch command in the settings (key s); on Linux that includes Lutris and plain Wine. The GOG and EA releases are untested, and macOS is not supported yet. Testers are very welcome: open an issue on GitHub and say what you run.
+
+Mods that are already installed can stay: dao-modman leaves files it did not write alone, and can take them over into its library.
+[heading]License and disclosure[/heading]
+dao-modman is free software under the [url=https://github.com/DrHarib0/dao-modman/blob/main/LICENSE]MIT license[/url].
+
+Most of the code was co-authored by Claude, an AI. All in-game testing was done by a human, the author.
