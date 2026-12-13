@@ -183,21 +183,33 @@ async def test_path_ops_cancel_and_undo(tmp_path: Path, dirs: Dirs, user_dir: Pa
     assert Library(dirs).mods["mod"].ops == []
 
 
-async def test_path_ops_dialog_drops_rules_that_match_nothing(
+async def test_path_ops_dialog_lists_and_drops_rules_that_match_nothing(
     tmp_path: Path, dirs: Dirs, user_dir: Path
 ) -> None:
     library = Library(dirs)
     mod = library.import_archive(make_zip(tmp_path / "mod.zip", {"a.erf": "a", "b.erf": "b"}))
-    live, dead = PathOp("exclude", f"{OVERRIDE}/mod/b.erf"), PathOp("exclude", f"{OVERRIDE}/x")
-    mod.ops = [live, dead]
+    live = PathOp("exclude", f"{OVERRIDE}/mod/b.erf")
+    dead = [PathOp("exclude", f"{OVERRIDE}/mod/gone/{n}.erf") for n in range(5)]
+    mod.ops = [live, *dead]
     library.save_mod(mod)
     app = make_app(tmp_path, dirs, user_dir)
     async with app.run_test(size=(140, 40)) as pilot:
-        assert "1 file rule(s) match nothing" in rows(app)[0][-1]
+        assert "5 file rule(s) match nothing" in rows(app)[0][-1]
         await pilot.press("e")
-        note = str(app.screen.query_one("#dead-ops", Label).render())
-        assert note.startswith("1 rule(s) match no file") and dead.describe() in note
-        await pilot.press("s")
+        await pilot.pause()
+        box = app.screen.query_one("#dead-ops")
+        listed = str(app.screen.query_one("#dead-ops-list", Static).render())
+        assert box.display and listed.splitlines() == [op.describe() for op in dead]  # all
+        await pilot.press("s")  # saving keeps them: they are needed to make the new rules
+        await pilot.pause()
+        assert Library(dirs).mods["mod"].ops == [live, *dead]
+
+        await pilot.press("e", "d")
+        await pilot.pause()
+        assert app.screen.ops == [live] and not app.screen.query_one("#dead-ops").display
+        await pilot.press("u")  # undoable like any change
+        assert app.screen.ops == [live, *dead]
+        await pilot.press("d", "s")
         await pilot.pause()
         assert "match nothing" not in rows(app)[0][-1]
     assert Library(dirs).mods["mod"].ops == [live]

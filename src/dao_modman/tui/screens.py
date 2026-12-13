@@ -635,6 +635,7 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
         Binding("c", "toggle_all", "Collapse/expand all"),
         Binding("slash", "filter", "Filter"),
         Binding("o", "open", "Open the file"),
+        Binding("d", "drop_dead", "Drop rules that match no file"),
         Binding("s", "save", "Save"),
         Binding("escape", "cancel", "Cancel"),
     ]
@@ -661,15 +662,13 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog wide tall"):
             yield Label(f"Files of {self.mod.name}", classes="title", markup=False)
-            if dead := pathops.dead_ops(self.base, self.ops):
-                shown = ", ".join(op.describe() for op in dead[:3])
-                more = f" and {len(dead) - 3} more" if len(dead) > 3 else ""
+            with VerticalScroll(id="dead-ops"):
                 yield Label(
-                    f"{len(dead)} rule(s) match no file and are dropped on save: {shown}{more}",
-                    id="dead-ops",
-                    classes="hint",
-                    markup=False,
+                    "Rules that match no file, e.g. after an update moved the files"
+                    " ([b]d[/] drops them):",
+                    classes="section",
                 )
+                yield Static(id="dead-ops-list", markup=False)
             yield PathOpsTree("Dragon Age/", id="targets")
             yield Input(placeholder="filter by part of a file or folder name", id="filter")
             yield Label(
@@ -681,6 +680,7 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
     def on_mount(self) -> None:
         self.query_one("#filter").display = False
         self.rebuild()
+        self.query_one("#targets").focus()  # not the list of rules above it
 
     def _left_out(self, ops: list[PathOp]) -> set[str]:
         return set(pathops.select(self.base, self.ignored.__contains__, ops)[1])
@@ -720,6 +720,9 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
         tree.root.expand()
         nodes = {"": tree.root}
         self.left_out = self._left_out(self.ops)
+        dead = pathops.dead_ops(self.base, self.ops)
+        self.query_one("#dead-ops").display = bool(dead)
+        self.query_one("#dead-ops-list", Static).update("\n".join(op.describe() for op in dead))
         # a folder counts as left out when no file below it is installed
         with_installed = {
             target.rsplit("/", depth)[0]
@@ -836,9 +839,18 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
             self.ops = self.history.pop()
             self.rebuild()
 
-    def action_save(self) -> None:
+    def action_drop_dead(self) -> None:
+        """Drop the rules that match no file, once the new ones are made."""
         dead = pathops.dead_ops(self.base, self.ops)
-        self.dismiss([op for op in self.ops if op not in dead])
+        if not dead:
+            self.notify("Every rule matches a file")
+            return
+        self.history.append(self.ops)
+        self.ops = [op for op in self.ops if op not in dead]
+        self.rebuild()
+
+    def action_save(self) -> None:
+        self.dismiss(self.ops)
 
     def action_cancel(self) -> None:
         """Escape leaves the filter first, and only then the dialog."""

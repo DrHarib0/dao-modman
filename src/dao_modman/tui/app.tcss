@@ -94,6 +94,15 @@ ModalScreen {
     height: 1fr;
 }
 
+#dead-ops {
+    height: auto;
+    max-height: 8;
+}
+
+#dead-ops-list {
+    color: $warning;
+}
+
 #targets {
     height: 1fr;
 }
