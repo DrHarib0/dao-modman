@@ -33,6 +33,7 @@ from ..core import (
     pathops,
     paths,
     report,
+    sso,
     terminal,
     textures,
     updates,
@@ -67,6 +68,7 @@ from .screens import (
     GroupScreen,
     ItemsScreen,
     KeysScreen,
+    LoginScreen,
     NexusAddScreen,
     OptionsScreen,
     PathOpsScreen,
@@ -342,6 +344,24 @@ class ModManApp(App[None]):
         ):
             self.refresh_foreign()
         self.refresh_table()
+
+    @work(exclusive=True, group="login")
+    async def log_in(self, done: Callable[[], None] | None = None) -> None:
+        """Log in with Nexus Mods in the browser, then use the key like an entered one."""
+        screen = LoginScreen()
+        login = asyncio.ensure_future(sso.login(self.open_url, shown=screen.show_url))
+        await self.push_screen(screen, lambda _result: login.cancel())  # escape gives up
+        try:
+            key = await login
+        except asyncio.CancelledError:
+            return  # given up
+        except sso.SsoError as exc:
+            self.error(exc)
+            return
+        finally:
+            if self.screen is screen:  # not yet closed by escape
+                screen.dismiss(None)
+        self.use_token(key, done)
 
     @work(exclusive=True, group="token")
     async def use_token(self, token: str, done: Callable[[], None] | None = None) -> None:

@@ -22,7 +22,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from ..core import archive, config, console, laa, nxm_handler, paths
+from ..core import archive, config, console, laa, nxm_handler, paths, sso
 from ..core.config import TOKEN_FILE, TOKEN_VAR, Setting, Value
 from .screens import ChoiceScreen, ConfirmScreen, TextPromptScreen
 
@@ -35,6 +35,7 @@ SETTINGS = {setting.key: setting for setting in config.SETTINGS}
 CONFIG_HEADER = "# dao-modman settings: change them in dao-modman (key s), or here\n"
 
 TOKEN_ROW, HANDLER_ROW, WIZARD_ROW = "_token", "_handler", "_wizard"
+LOGIN_LABEL = "Log in with Nexus Mods (opens the browser)"
 EXTRA_HELP = {
     TOKEN_ROW: "Your personal API key from nexusmods.com: downloads, update checks.",
     HANDLER_ROW: "Makes the 'Mod Manager Download' button on Nexus hand downloads to dao-modman.",
@@ -185,6 +186,24 @@ def enter_token(app: ModManApp, done: Callable[[], None]) -> None:
     app.push_screen(TextPromptScreen(title, placeholder="paste the key", password=True), entered)
 
 
+def set_key(app: ModManApp, done: Callable[[], None]) -> None:
+    """Log in with Nexus Mods, or enter an API key: the choice while dao-modman has a slug."""
+    if not sso.available():
+        enter_token(app, done)
+        return
+
+    def chosen(choice: str | None) -> None:
+        if choice == "login":
+            app.log_in(done)
+        elif choice == "api_key":
+            enter_token(app, done)
+        else:
+            done()
+
+    choices = [("login", LOGIN_LABEL), ("api_key", "Enter an API key")]
+    app.push_screen(ChoiceScreen("Nexus Mods account", choices), chosen)
+
+
 def handler_line() -> str:
     state, other = nxm_handler.status()
     if state == nxm_handler.OURS:
@@ -301,6 +320,8 @@ class SettingsScreen(ModalScreen[None]):
     def show_help(self, event: OptionList.OptionHighlighted) -> None:
         key = event.option.id or ""
         text = SETTINGS[key].help if key in SETTINGS else EXTRA_HELP.get(key, "")
+        if key == TOKEN_ROW and sso.available():
+            text = "Log in with your Nexus Mods account, or enter your personal API key."
         self.query_one("#setting-help", Static).update(text)
 
     @on(OptionList.OptionSelected, "#settings")
@@ -310,7 +331,7 @@ class SettingsScreen(ModalScreen[None]):
         if key in SETTINGS:
             edit_setting(app, SETTINGS[key], self.rebuild)
         elif key == TOKEN_ROW:
-            enter_token(app, self.rebuild)
+            set_key(app, self.rebuild)
         elif key == HANDLER_ROW:
             toggle_handler(app, self.rebuild)
         elif key == WIZARD_ROW:
@@ -416,12 +437,22 @@ class SetupWizard(ModalScreen[None]):
 
     def _nexus(self) -> tuple[str, list[tuple[str, str]]]:
         app: ModManApp = self.app  # type: ignore[assignment]
-        text = (
-            f"{token_line(app)}\n\ndao-modman downloads mods with your personal API key. Open "
-            "the page, copy the key under 'Personal API Key' (create one if there is none) and "
-            f"enter it here. It is kept in {config_dir(app) / TOKEN_FILE}."
-        )
-        actions = [
+        if sso.available():
+            text = (
+                f"{token_line(app)}\n\ndao-modman downloads mods with an API key of your "
+                "Nexus Mods account. Log in, and approve dao-modman on the page that opens in "
+                "your browser. Or enter your personal API key, from the API key page. It is "
+                f"kept in {config_dir(app) / TOKEN_FILE}."
+            )
+            actions = [("login", LOGIN_LABEL)]
+        else:
+            text = (
+                f"{token_line(app)}\n\ndao-modman downloads mods with your personal API key. "
+                "Open the page, copy the key under 'Personal API Key' (create one if there is "
+                f"none) and enter it here. It is kept in {config_dir(app) / TOKEN_FILE}."
+            )
+            actions = []
+        actions += [
             ("api_page", "Open the API key page in the browser"),
             ("api_key", "Enter the API key"),
             ("next", "Next" if app.config.nexus_token else "Skip"),
@@ -493,6 +524,8 @@ class SetupWizard(ModalScreen[None]):
             edit_setting(app, SETTINGS["game_user_dir"], self.show)
         elif action == "api_page":
             app.open_url(API_KEYS_URL)
+        elif action == "login":
+            app.log_in(self.show)
         elif action == "api_key":
             enter_token(app, self.show)
         elif action == "handler":

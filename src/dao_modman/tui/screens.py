@@ -302,6 +302,28 @@ class GroupScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class LoginScreen(ModalScreen[None]):
+    """Shown while the user logs in to Nexus Mods in the browser; escape gives up."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog wide"):
+            yield Label("Log in with Nexus Mods", classes="title")
+            yield Static("Connecting to Nexus Mods ...", id="login-state", markup=False)
+            yield Label("[b]esc[/] cancel", classes="hint")
+
+    def show_url(self, url: str) -> None:
+        """The login page is open in the browser: say so, and give its address."""
+        self.query_one("#login-state", Static).update(
+            "Approve dao-modman on the Nexus Mods page in your browser.\n\n"
+            f"If no browser opened, open this address:\n{url}"
+        )
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class ChoiceScreen(ModalScreen[str | None]):
     """Pick one entry from a short list. Result: the id of the chosen entry."""
 

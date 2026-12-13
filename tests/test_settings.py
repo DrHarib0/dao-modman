@@ -6,7 +6,7 @@ import httpx2
 import pytest
 from textual.widgets import Input, OptionList, TextArea
 
-from dao_modman.core import config, nxm_handler
+from dao_modman.core import config, nxm_handler, sso
 from dao_modman.core.config import Config
 from dao_modman.core.paths import Dirs
 from dao_modman.tui import settings
@@ -14,6 +14,7 @@ from dao_modman.tui.app import ModManApp
 from dao_modman.tui.screens import ChoiceScreen, TextPromptScreen
 from dao_modman.tui.settings import PatternsScreen, SettingsScreen, SetupWizard
 
+from .test_sso import fake_nexus, reply
 from .test_tui import _started, until
 
 
@@ -25,6 +26,8 @@ def isolated(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(config.paths, name, lambda *_: None)
     monkeypatch.setattr(nxm_handler, "status", lambda: (nxm_handler.NONE, ""))
     monkeypatch.delenv("NEXUS_API_TOKEN", raising=False)
+    monkeypatch.delenv(sso.SLUG_VAR, raising=False)  # no login unless a test registers one
+    monkeypatch.setattr(sso, "APP_SLUG", "")
 
 
 @pytest.fixture
@@ -133,6 +136,96 @@ async def test_api_key_is_checked_before_it_is_saved(setup: Config) -> None:
         assert app.nexus is not None and app.account == {"name": "seb", "is_premium": False}
         labels = [str(o.prompt) for o in screen.query_one("#settings", OptionList).options]
         assert "Nexus API key: set, account seb (free)" in labels
+
+
+def nexus_api(request: httpx2.Request) -> httpx2.Response:
+    if request.headers.get("apikey") != "from-sso":
+        return httpx2.Response(401, json={"message": "Please provide a valid API Key"})
+    return httpx2.Response(200, json={"name": "seb", "is_premium": True})
+
+
+async def approve(socket, first: dict, number: int) -> None:
+    """Nexus, when the user approves dao-modman in the browser."""
+    await socket.send(reply(connection_token="ct"))
+    await socket.send(reply(api_key="from-sso"))
+    await socket.wait_closed()
+
+
+async def never_approve(socket, first: dict, number: int) -> None:
+    await socket.send(reply(connection_token="ct"))
+    await socket.wait_closed()
+
+
+async def test_log_in_with_nexus(setup: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(sso.SLUG_VAR, "dao-modman-test")
+    app = ModManApp(setup, transport=httpx2.MockTransport(nexus_api))
+    opened: list[str] = []
+    monkeypatch.setattr(app, "open_url", lambda url, **_kwargs: opened.append(url))
+    token_file = setup.config_file.parent / ".nexus-token"
+    async with fake_nexus(approve) as (url, _received):
+        monkeypatch.setattr(sso, "SSO_URL", url)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("s")
+            select(app.screen, settings.TOKEN_ROW)
+            await pilot.press("enter")
+            assert isinstance(app.screen, ChoiceScreen)
+            await pilot.press("enter")  # the first choice: log in
+            await until(pilot, lambda: token_file.exists())
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, SettingsScreen)  # the login dialog is gone
+            assert app.account == {"name": "seb", "is_premium": True}
+    assert token_file.read_text() == "from-sso\n"
+    [page] = opened
+    assert page.startswith(sso.LOGIN_URL) and "application=dao-modman-test" in page
+
+
+async def test_giving_up_the_login(setup: Config, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(sso.SLUG_VAR, "dao-modman-test")
+    app = ModManApp(setup, transport=httpx2.MockTransport(nexus_api))
+    monkeypatch.setattr(app, "open_url", lambda url, **_kwargs: None)
+    async with fake_nexus(never_approve) as (url, _received):
+        monkeypatch.setattr(sso, "SSO_URL", url)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("s")
+            select(app.screen, settings.TOKEN_ROW)
+            await pilot.press("enter", "enter")
+            await until(
+                pilot,
+                lambda: (
+                    "If no browser opened" in str(app.screen.query_one("#login-state").render())
+                ),
+            )
+            assert sso.LOGIN_URL in str(app.screen.query_one("#login-state").render())
+            await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, SettingsScreen)
+            assert app.nexus is None and not app._notifications  # no error, nothing saved
+    assert not (setup.config_file.parent / ".nexus-token").exists()
+
+
+async def test_the_login_is_offered_only_with_a_slug(
+    setup: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = ModManApp(setup)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("s")
+        select(app.screen, settings.TOKEN_ROW)
+        await pilot.press("enter")
+        assert isinstance(app.screen, TextPromptScreen)  # straight to the key, as before
+        await pilot.press("escape")
+        app.push_screen(SetupWizard(start="nexus"))
+        await pilot.pause()
+        actions = app.screen.query_one("#wizard-actions", OptionList)
+        ids = [actions.get_option_at_index(i).id for i in range(actions.option_count)]
+        assert "login" not in ids
+
+        monkeypatch.setenv(sso.SLUG_VAR, "dao-modman-test")
+        app.screen.show()
+        await pilot.pause()
+        ids = [actions.get_option_at_index(i).id for i in range(actions.option_count)]
+        assert ids[0] == "login" and "api_key" in ids
 
 
 async def test_wizard_on_first_start(tmp_path: Path, dirs: Dirs, user_dir: Path) -> None:
