@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import platform
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -39,6 +40,21 @@ def _app_version() -> str:
 
 
 APP_VERSION = _app_version()
+
+
+def user_agent() -> str:
+    """What Nexus asks for: the app and its version, the system and the runtime.
+
+    E.g. `dao-modman/0.8.0 (Linux 7.3.8; x86_64) Python/3.13.1`. Of the OS release only the
+    leading version numbers are sent: on Linux the rest names the distribution.
+    """
+    release = re.match(r"[\d.]*\d", platform.release())
+    system = " ".join(filter(None, [platform.system(), release and release.group()]))
+    machine = platform.machine()
+    details = "; ".join(filter(None, [system, machine]))
+    runtime = f"Python/{platform.python_version()}"
+    return f"{APP_NAME}/{APP_VERSION}" + (f" ({details})" if details else "") + f" {runtime}"
+
 
 _MOD_URL = re.compile(r"nexusmods\.com/(?P<game>[^/?#]+)/mods/(?P<mod_id>\d+)")
 
@@ -136,7 +152,7 @@ def nexus_info(mod_id: int, file: dict) -> NexusInfo:
 
 class NexusClient:
     def __init__(self, token: str, *, transport: httpx2.AsyncBaseTransport | None = None) -> None:
-        user_agent = f"{APP_NAME}/{APP_VERSION}"
+        agent = user_agent()
         self._api = httpx2.AsyncClient(
             base_url=API_BASE,
             transport=transport,
@@ -145,7 +161,7 @@ class NexusClient:
                 "apikey": token,
                 "Application-Name": APP_NAME,
                 "Application-Version": APP_VERSION,
-                "User-Agent": user_agent,
+                "User-Agent": agent,
             },
         )
         # Downloads come from CDN hosts, which must never see the API key.
@@ -153,7 +169,7 @@ class NexusClient:
             transport=transport,
             timeout=httpx2.Timeout(30, read=120),
             follow_redirects=True,
-            headers={"User-Agent": user_agent},
+            headers={"User-Agent": agent},
         )
 
     async def aclose(self) -> None:

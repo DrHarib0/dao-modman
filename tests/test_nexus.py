@@ -260,7 +260,31 @@ async def test_requests_name_the_installed_version() -> None:
     headers = seen[0].headers
     assert headers["Application-Name"] == "dao-modman"
     assert headers["Application-Version"] == version("dao-modman")  # not a hand-kept constant
-    assert headers["User-Agent"] == f"dao-modman/{version('dao-modman')}"
+    assert headers["User-Agent"] == nexus.user_agent()
+    assert headers["User-Agent"].startswith(f"dao-modman/{version('dao-modman')} (")
+
+
+@pytest.mark.parametrize(
+    ("system", "release", "machine", "expected"),
+    [
+        ("Linux", "7.3.8-1-cachyos", "x86_64", "(Linux 7.3.8; x86_64)"),  # no distribution
+        ("Windows", "11", "AMD64", "(Windows 11; AMD64)"),
+        ("Darwin", "24.1.0", "arm64", "(Darwin 24.1.0; arm64)"),
+        ("", "", "", None),  # nothing known: no parentheses
+    ],
+)
+def test_user_agent(
+    monkeypatch: pytest.MonkeyPatch, system: str, release: str, machine: str, expected: str | None
+) -> None:
+    monkeypatch.setattr(nexus.platform, "system", lambda: system)
+    monkeypatch.setattr(nexus.platform, "release", lambda: release)
+    monkeypatch.setattr(nexus.platform, "machine", lambda: machine)
+    monkeypatch.setattr(nexus.platform, "python_version", lambda: "3.13.1")
+    agent = nexus.user_agent()
+    if expected:
+        assert agent == f"dao-modman/{nexus.APP_VERSION} {expected} Python/3.13.1"
+    else:
+        assert agent == f"dao-modman/{nexus.APP_VERSION} Python/3.13.1"
 
 
 async def test_endorsements() -> None:
