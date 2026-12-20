@@ -13,6 +13,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
+from textual.timer import Timer
 from textual.widgets import (
     Input,
     Label,
@@ -623,6 +624,9 @@ class PathOpsTree(PathTree):
     BINDINGS = [Binding("space", "screen.toggle", "Include / exclude", show=False)]
 
 
+FILTER_DELAY = 0.25  # seconds without a key press before a filter box's text is applied
+
+
 class PathOpsScreen(ModalScreen[list[PathOp] | None]):
     """Choose which of a mod's files are installed: exclude or include files and folders.
 
@@ -657,6 +661,8 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
         self.history: list[list[PathOp]] = []  # the operations before each change, for undo
         self.left_out: set[str] = set()  # targets not installed
         self.filter = ""
+        self._filter_timer: Timer | None = None  # applies the typed filter once typing pauses
+        self._ops_shown: list[PathOp] | None = None  # the ops left_out and the dead rules are for
         self.collapsed: set[str] = set()  # folders the user folded, kept across rebuilds
 
     def compose(self) -> ComposeResult:
@@ -719,10 +725,13 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
         tree.clear()
         tree.root.expand()
         nodes = {"": tree.root}
-        self.left_out = self._left_out(self.ops)
-        dead = pathops.dead_ops(self.base, self.ops)
-        self.query_one("#dead-ops").display = bool(dead)
-        self.query_one("#dead-ops-list", Static).update("\n".join(op.describe() for op in dead))
+        if self._ops_shown is not self.ops:  # every change makes a new list; the filter none
+            self._ops_shown = self.ops
+            self.left_out = self._left_out(self.ops)
+            dead = pathops.dead_ops(self.base, self.ops)
+            self.query_one("#dead-ops").display = bool(dead)
+            dead_list = self.query_one("#dead-ops-list", Static)
+            dead_list.update("\n".join(op.describe() for op in dead))
         # a folder counts as left out when no file below it is installed
         with_installed = {
             target.rsplit("/", depth)[0]
@@ -799,13 +808,27 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
 
     @on(Input.Changed, "#filter")
     def filter_changed(self, event: Input.Changed) -> None:
+        """Filter once typing pauses: every key press would rebuild the whole tree."""
         event.stop()  # the mod list's filter box has the same id: its handler must not see this
-        self.filter = event.value.strip().casefold()
-        self.rebuild()
+        self._stop_filter_timer()
+        self._filter_timer = self.set_timer(FILTER_DELAY, self._apply_filter)
+
+    def _apply_filter(self) -> None:
+        self._stop_filter_timer()
+        text = self.query_one("#filter", Input).value.strip().casefold()
+        if text != self.filter:
+            self.filter = text
+            self.rebuild()
+
+    def _stop_filter_timer(self) -> None:
+        if self._filter_timer is not None:
+            self._filter_timer.stop()
+            self._filter_timer = None
 
     @on(Input.Submitted, "#filter")
     def filter_done(self, event: Input.Submitted) -> None:
         event.stop()
+        self._apply_filter()  # at once, without waiting for the delay
         self.query_one("#targets").focus()
 
     def _selected(self) -> str | None:
@@ -858,6 +881,7 @@ class PathOpsScreen(ModalScreen[list[PathOp] | None]):
         if box.display:
             box.display = False
             box.value = ""
+            self._apply_filter()  # the whole tree again at once
             self.query_one("#targets").focus()
             return
         self.dismiss(None)

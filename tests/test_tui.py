@@ -16,7 +16,7 @@ from dao_modman.core.config import Config
 from dao_modman.core.library import Library
 from dao_modman.core.models import NexusInfo, PathOp
 from dao_modman.core.paths import Dirs
-from dao_modman.tui.app import ModManApp
+from dao_modman.tui.app import FILTER_DELAY, ModManApp
 from dao_modman.tui.screens import (
     ConfirmScreen,
     GroupScreen,
@@ -653,13 +653,15 @@ async def test_path_tree_folding_and_filter(tmp_path: Path, dirs: Dirs, user_dir
         assert folded() == set()
 
         # filter by part of a file name, then of a folder name
+        everything = files()
         await pilot.press("slash", *"DDS")
+        assert files() == everything  # nothing yet: the filter waits until typing pauses
+        await pilot.pause(FILTER_DELAY + 0.1)
         assert files() == ["docs/img/Pic.dds", "textures/big.dds"]
         box = screen.query_one("#filter", Input)
         box.value = "img"
-        await pilot.pause()
+        await pilot.press("enter")  # applies the filter at once
         assert files() == ["docs/img/Pic.dds"]
-        await pilot.press("enter")
         assert tree.has_focus
         assert app.filter_text == ""  # the mod list behind the dialog is not filtered
 
@@ -1278,21 +1280,34 @@ async def test_filter_by_name_or_group(tmp_path: Path, dirs: Dirs, user_dir: Pat
         box = app.query_one("#filter", Input)
         assert not box.display and len(shown()) == 4
 
+        async def settle() -> None:
+            await pilot.pause(FILTER_DELAY + 0.1)
+
+        refreshes = []
+        app.refresh_table = lambda *args, **kwargs: refreshes.append(args)  # filtering needs none
+
         await pilot.press("slash", *"arMO")  # by name and by group, whatever the case
         assert box.display and app.focused is box
+        assert len(shown()) == 4  # nothing yet: the filter waits until typing pauses
+        await settle()
         assert shown() == [("1", "Iron Armor"), ("3", "Steel Sword"), ("4", "Armored Dog")]
         assert "Filter: arMO (3 of 4)" in str(app.query_one("#status", Static).render())
 
         await pilot.press(*"ry", "q", "a", "x")  # letters are text here, not commands
+        await settle()
         assert box.value == "arMOryqax" and shown() == []
         assert not isinstance(app.screen, ConfirmScreen)
         await pilot.press(*["backspace"] * 3)
+        await settle()
         assert shown() == [("3", "Steel Sword")]
         await pilot.press(*["backspace"] * 2)
 
-        await pilot.press("enter")  # back to the list, the filter stays
+        await pilot.press("enter")  # back to the list, the filter stays, without waiting
+        assert app.filter_text == "arMO" and len(shown()) == 3
         assert app.focused is app.query_one("#mods") and box.display
         assert app.current_mod().name == "Steel Sword"  # the selection survives the typing
+        assert refreshes == []
+        del app.refresh_table  # toggling below does need one
         await pilot.press("down", "space")  # acts on the row that is shown there
         assert not library_entry(app, "armored-dog").enabled
         assert (

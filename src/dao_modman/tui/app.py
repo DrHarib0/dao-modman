@@ -17,6 +17,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.timer import Timer
 from textual.widgets import DataTable, Footer, Header, Input, Label, ProgressBar, Static
 
 from ..core import (
@@ -61,6 +62,7 @@ from ..core.nexus import (
     parse_nxm,
 )
 from .screens import (
+    FILTER_DELAY,
     ChoiceScreen,
     ConfirmScreen,
     ConflictsScreen,
@@ -94,6 +96,16 @@ class _Startup:
     adoptable: int = 0
     rolled_back: bool = False
     errors: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Row:
+    """One row of the mod list, kept so that filtering does not rebuild it."""
+
+    mod_id: str | None  # None: an official DLC
+    key: str
+    cells: list[Text]
+    texts: tuple[str, ...]  # what the filter looks in
 
 
 class DownloadRow(Horizontal):
@@ -242,6 +254,8 @@ class ModManApp(App[None]):
         self._pending = 0  # mods whose files differ from the last apply
         self.filter_text = ""  # only rows whose name or group contains it are shown
         self._row_ids: list[str | None] = []  # the mod of each table row; None: official DLC
+        self._rows: list[_Row] = []  # every row of the last refresh, the filter picks from them
+        self._filter_timer: Timer | None = None  # applies the typed filter once typing pauses
         self._busy = False  # a long operation is running behind a progress dialog
         self._addins_error_shown = False
         self._links = links or []  # nxm:// links to download right after start
@@ -533,7 +547,6 @@ class ModManApp(App[None]):
         states: dict[str, str] | None = None,
     ) -> None:
         """Rebuild the mod list; `plan` and `states` if they were worked out already."""
-        table = self.query_one("#mods", DataTable)
         selected = select or (entry.id if (entry := self.current_entry()) else None)
         try:
             if plan is None:
@@ -546,23 +559,14 @@ class ModManApp(App[None]):
             overwrites, states, effect = {}, {}, {}
             self.notify(str(exc), severity="error", markup=False)
         self._pending = sum(state != deploy.APPLIED for state in states.values())
-        ordered = self.library.ordered()
-        if select and not any(self._matches(m.name, e.group) for e, m in ordered if m.id == select):
-            self._set_filter("")  # never hide the mod that was just added or changed
-        table.clear()
-        self._row_ids = []
+        self._rows = []
         shipped = addins.shipped_uids(self.config.game_install_dir)
         for addin, kind in self.addin_rows():
-            if not self._matches(addin.name):
-                continue
-            self._row_ids.append(None)
             source = "game" if addin.uid.casefold() in shipped else "user dir"
             cells = ("", addin.name, addin.version, "", kind, source, "", "", "")
-            table.add_row(*self._cells(addin.enabled, cells), key=f"addin:{addin.uid}")
-        for index, (entry, mod) in enumerate(ordered, 1):
-            if not self._matches(mod.name, entry.group):
-                continue
-            self._row_ids.append(mod.id)
+            row = _Row(None, f"addin:{addin.uid}", self._cells(addin.enabled, cells), (addin.name,))
+            self._rows.append(row)
+        for index, (entry, mod) in enumerate(self.library.ordered(), 1):
             state = states.get(mod.id, deploy.APPLIED)
             notes = [state] if state != deploy.APPLIED else []
             notes += [note] if (note := effect.get(mod.id)) else []
@@ -581,7 +585,23 @@ class ModManApp(App[None]):
                 self._ignored_note(mod),
                 ", ".join(notes),
             )
-            table.add_row(*self._cells(entry.enabled, cells), key=mod.id)
+            cells = self._cells(entry.enabled, cells)
+            self._rows.append(_Row(mod.id, mod.id, cells, (mod.name, entry.group)))
+        if select and not any(
+            row.mod_id == select and self._matches(*row.texts) for row in self._rows
+        ):
+            self._set_filter("")  # never hide the mod that was just added or changed
+        self._show_rows(selected)
+
+    def _show_rows(self, selected: str | None = None) -> None:
+        """Fill the table with the rows the filter lets through; keeps the cursor on `selected`."""
+        table = self.query_one("#mods", DataTable)
+        table.clear()
+        self._row_ids = []
+        for row in self._rows:
+            if self._matches(*row.texts):
+                self._row_ids.append(row.mod_id)
+                table.add_row(*row.cells, key=row.key)
         mod_rows = [row for row, mod_id in enumerate(self._row_ids) if mod_id is not None]
         if selected is not None and selected in self._row_ids:
             table.move_cursor(row=self._row_ids.index(selected))
@@ -595,6 +615,7 @@ class ModManApp(App[None]):
 
     def _set_filter(self, text: str) -> None:
         """Change the filter text; the input shows it and is hidden while there is none."""
+        self._stop_filter_timer()
         self.filter_text = text.strip()
         box = self.query_one("#filter", Input)
         if box.value.strip() != self.filter_text:
@@ -676,18 +697,33 @@ class ModManApp(App[None]):
             return
         self.query_one("#mods").focus()
         self.query_one("#filter").display = False
+        entry = self.current_entry()
         self._set_filter("")
-        self.refresh_table()
+        self._show_rows(entry.id if entry else None)
 
     @on(Input.Changed, "#filter")
-    def filter_changed(self, event: Input.Changed) -> None:
-        if event.value.strip() != self.filter_text:
-            self.filter_text = event.value.strip()
-            self.refresh_table()
+    def filter_changed(self) -> None:
+        """Filter once typing pauses: every key press would redraw the whole list."""
+        self._stop_filter_timer()
+        self._filter_timer = self.set_timer(FILTER_DELAY, self._apply_filter)
+
+    def _apply_filter(self) -> None:
+        self._stop_filter_timer()
+        text = self.query_one("#filter", Input).value.strip()
+        if text != self.filter_text:
+            self.filter_text = text
+            entry = self.current_entry()
+            self._show_rows(entry.id if entry else None)
+
+    def _stop_filter_timer(self) -> None:
+        if self._filter_timer is not None:
+            self._filter_timer.stop()
+            self._filter_timer = None
 
     @on(Input.Submitted, "#filter")
     def filter_submitted(self) -> None:
         """Back to the list; the filter stays."""
+        self._apply_filter()  # at once, without waiting for the delay
         self.query_one("#mods").focus()
         self.query_one("#filter").display = bool(self.filter_text)
 
