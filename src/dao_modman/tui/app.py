@@ -605,8 +605,10 @@ class ModManApp(App[None]):
         mod_rows = [row for row, mod_id in enumerate(self._row_ids) if mod_id is not None]
         if selected is not None and selected in self._row_ids:
             table.move_cursor(row=self._row_ids.index(selected))
+        elif selected is None and mod_rows:
+            table.move_cursor(row=mod_rows[-1])  # start on the last mod, the newest
         elif mod_rows:
-            table.move_cursor(row=mod_rows[0])  # start on the first mod
+            table.move_cursor(row=mod_rows[0])  # the selected mod is filtered out: first match
         self.refresh_status()
 
     def _matches(self, *texts: str) -> bool:

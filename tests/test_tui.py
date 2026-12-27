@@ -85,6 +85,7 @@ async def test_toggle_move_and_group(tmp_path: Path, dirs: Dirs, user_dir: Path)
         assert "no API token" in str(app.query_one("#status", Static).render())
 
         assert rows(app)[0][1] == "✓" and not dimmed(app, 0)
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("space")
         assert rows(app)[0][1] == "" and dimmed(app, 0)
         assert not dimmed(app, 1)  # only the disabled row is dimmed
@@ -228,6 +229,7 @@ async def test_update_a_local_mod_from_a_file(tmp_path: Path, dirs: Dirs, user_d
     new = make_zip(tmp_path / "v2/mod.zip", {"Mod/a.erf": "2", "Mod/c.erf": "c"})
     app = make_app(tmp_path, dirs, user_dir)
     async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("U")
         app.screen.query_one(Input).value = str(new)
         await pilot.press("enter")
@@ -424,10 +426,10 @@ async def test_official_addins_are_listed_and_can_be_hidden(
         # enabled DLC looks like any enabled mod; only the one disabled in the game is dimmed
         assert rows(app)[0][1] == "✓" and not dimmed(app, 0)
         assert rows(app)[1][1] == "" and dimmed(app, 1)
-        assert app.current_entry().id == "one"  # the cursor starts on the first mod
+        assert app.current_entry().id == "pretender"  # the cursor starts on the last mod
 
         # AddIn rows are read-only
-        await pilot.press("up", "space", "J", "delete")
+        await pilot.press("up", "up", "space", "J", "delete")
         assert app.current_entry() is None
         assert not isinstance(app.screen, ConfirmScreen)
         assert [e.enabled for e in app.library.profile.mods] == [True, True]
@@ -800,6 +802,7 @@ async def test_group_can_be_picked_from_existing_ones(
     app = make_app(tmp_path, dirs, user_dir)
     async with app.run_test(size=(140, 40)) as pilot:
         # pick an existing group with the arrow keys
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("down", "down", "g")
         assert options(app) == ["Bug fixes", "Textures"]
         await pilot.press("down", "down", "enter")
@@ -847,6 +850,7 @@ async def test_open_nexus_page(tmp_path: Path, dirs: Dirs, user_dir: Path) -> No
     app = make_app(tmp_path, dirs, user_dir)
     app.open_url = lambda url, **_: opened.append(url)
     async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("o")
         assert opened == ["https://www.nexusmods.com/dragonage/mods/1110"]
         await pilot.press("down", "o")  # a local mod has no page
@@ -919,6 +923,7 @@ async def test_notes_show_who_overwrites_whom(tmp_path: Path, dirs: Dirs, user_d
             "overwrites Alpha",
             "overwritten by unmanaged files",
         ]
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("J")  # Alpha after Beta: now it wins against Beta
         assert notes(app)[:3] == [
             "no effect, overwritten by Alpha",
@@ -975,6 +980,7 @@ async def test_package_options_dialog(tmp_path: Path, dirs: Dirs, user_dir: Path
         assert [row[5] for row in rows(app)] == ["override", "package"]
         assert [row[9] for row in rows(app)] == ["not applied", "not applied, options"]
 
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("p")  # a mod without options
         assert not isinstance(app.screen, OptionsScreen)
         assert [n.message for n in app._notifications][-1] == "plain has no options"
@@ -1231,6 +1237,7 @@ async def test_item_list_of_a_mod(tmp_path: Path, dirs: Dirs, user_dir: Path) ->
     library.import_archive(make_zip(tmp_path / "Plain.zip", {"a.erf": "no items here"}))
     app = make_app(tmp_path, dirs, user_dir)
     async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("L")
         await until(pilot, lambda: isinstance(app.screen, ItemsScreen))
         screen = app.screen
@@ -1402,6 +1409,7 @@ async def test_v_shows_one_mods_conflicts_and_the_tool_all(
     robe, sword = "#1 Alpha  <  #2 Beta   (1 file)", "#2 Beta  <  #3 Gamma   (1 file)"
     merged = "Merged (no mod loses)"
     async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("v")  # Alpha: its conflict with Beta, and the merge it is part of
         assert isinstance(app.screen, ConflictsScreen)
         title = str(app.screen.query_one(".title", Label).render())
@@ -1613,6 +1621,7 @@ async def test_notes_show_what_apply_would_change(
     async with app.run_test(size=(140, 40)) as pilot:
         assert [row[-1] for row in rows(app)] == ["", "not applied"]
         assert "Applied: yes, 1 mod(s) to apply" in str(app.query_one("#status", Static).render())
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("space")  # disable the applied one
         assert [row[-1] for row in rows(app)] == ["still applied", "not applied"]
 
@@ -2051,6 +2060,7 @@ async def test_endorsements_are_stored_and_checked_once(
         assert asked == [7]  # once for both of its files; Known was checked
         assert hearts(app) == ["", "\u2665", "\u2665", "\u2665"]
         assert stored() == {"Liked": True, "Liked too": True, "Known": True}
+        await pilot.press("ctrl+home")  # the cursor starts on the last mod
         await pilot.press("E")  # the first mod is not from Nexus
         await app.workers.wait_for_complete()
         assert "Fan is not from Nexus" in [n.message for n in app._notifications][-1]
